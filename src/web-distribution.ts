@@ -6,11 +6,11 @@ import {
   EXACT_VERSION,
   NPM_PACKAGE,
   assertDistributionApi,
+  assertDistributionPackage,
   parseExtensionDistribution,
   type DistributionArtifact,
   type ExtensionDistribution,
 } from '@kubohiroya/turbowarp-extension-manifest/distribution';
-import {readPackageResourceDeclaration} from '@kubohiroya/turbowarp-extension-manifest/resources';
 import {indexNpmDistribution, readBounded} from './distribution-archive';
 export {lockPublishedExtension, validateExtensionArtifactLock} from './extension-artifact-lock';
 export type {ExtensionArtifactLock} from './extension-artifact-lock';
@@ -338,17 +338,21 @@ export async function resolvePublishedExtension(
     distribution = parseExtensionDistribution(
       json(read('dist/' + DISTRIBUTION_DESCRIPTOR), METADATA_BYTES),
     );
-    if (
-      pkg.name !== packageName ||
-      pkg.version !== version ||
-      distribution.package !== packageName ||
-      distribution.version !== version ||
-      pkg.license !== distribution.license ||
-      JSON.stringify(readPackageResourceDeclaration(pkg)) !== JSON.stringify(distribution.resources)
-    ) {
+    if (distribution.package !== packageName || distribution.version !== version) {
       throw new DistributionError(
         'NPM_METADATA',
         'The npm package and distribution metadata do not agree',
+      );
+    }
+    try {
+      assertDistributionPackage(distribution, pkg);
+    } catch (cause) {
+      throw new DistributionError(
+        'NPM_METADATA',
+        'The npm package and distribution metadata do not agree',
+        {
+          cause,
+        },
       );
     }
     bundle = read('dist/' + distribution.bundle.file);

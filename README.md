@@ -216,10 +216,13 @@ if (!plan.blocked) {
   URL never identifies a package, and no extension JavaScript is evaluated.
 - `latest` is the current stable release. A prerelease that `latest` or a tag resolves to blocks the
   step unless `allowPrerelease` is set; an exact prerelease is an explicit request.
-- Every candidate is checked first: its ID, its API against the locked one, the blocks the project
-  uses, a wider execution mode, and that the address a reference form records serves the same
-  bytes. Errors block the step; `allow*` options turn them into warnings. Requesting unsandboxed
-  execution is not permission: the host still asks for the new digest.
+- Planning checks the candidate ID, API, blocks in use, execution mode, and the bytes at a new
+  reference address. Declared dependencies and capabilities from a v2 distribution descriptor
+  become part of the plan and result. Missing or cyclic dependencies block the entire plan.
+- `allowExecutionChange` (CLI `--allow-execution-change`) lets the author request unsandboxed
+  execution or added capabilities. The host still decides whether the extension may run. An older
+  descriptor without a runtime declaration warns during code updates, and blocks the update if
+  the project already records extension dependencies or capabilities.
 - A form change keeps the same bytes and SHA-256, using
   `@kubohiroya/turbowarp-sb3-save-format/extension-format`. A new version replaces the code and
   its lock and records the exact version, address and SHA-256.

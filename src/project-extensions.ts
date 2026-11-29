@@ -20,6 +20,7 @@
  */
 
 import {lt, valid} from 'semver';
+import {LoaderError, validateManifest} from '@kubohiroya/turbowarp-extension-loader';
 import {
   sb3SaveCapabilities,
   type Sb3SaveCapabilities,
@@ -79,7 +80,12 @@ export type ProjectExtensionDiagnosticCode =
   | 'BLOCK_IN_USE_REMOVED'
   | 'EXECUTION_WIDENED'
   | 'EXECUTION_NARROWED'
+  | 'RUNTIME_CONTRACT_UNVERIFIED'
+  | 'RUNTIME_CONTRACT_INVALID'
+  | 'CAPABILITIES_CHANGED'
+  | 'DEPENDENCIES_CHANGED'
   | 'DEPENDENCY_MISSING'
+  | 'DEPENDENCY_CYCLE'
   | 'URL_REQUIRED'
   | 'REMOTE_UNVERIFIED'
   | 'REMOTE_MISMATCH'
@@ -108,6 +114,7 @@ export interface ProjectExtension {
   readonly url?: string;
   readonly version?: string;
   readonly execution: 'sandboxed' | 'unsandboxed';
+  readonly capabilities: readonly string[];
   readonly dependencies: readonly string[];
   readonly source: ProjectExtensionSource;
   readonly diagnostics: readonly ProjectExtensionDiagnostic[];
@@ -222,6 +229,7 @@ async function read(archive: ProjectArchive, project: ProjectDocument): Promise<
       ...(payload.url ? {url: payload.url} : {}),
       ...(payload.spec?.version ? {version: payload.spec.version} : {}),
       execution: payload.spec?.execution ?? 'sandboxed',
+      capabilities: Object.freeze([...(payload.spec?.capabilities ?? [])]),
       dependencies: Object.freeze([...(payload.spec?.dependencies ?? [])]),
       source: Object.freeze(source),
       diagnostics: Object.freeze(diagnostics),
@@ -254,7 +262,7 @@ export interface ProjectExtensionRequest {
   /** Accept a prerelease that `latest` or a tag resolved to. An exact prerelease is explicit. */
   readonly allowPrerelease?: boolean | undefined;
   readonly allowBreakingApi?: boolean | undefined;
-  /** Request the wider execution mode the new version declares. It is a request, not a grant. */
+  /** Request a wider execution mode or new capabilities. It is a request, not a grant. */
   readonly allowExecutionChange?: boolean | undefined;
 }
 
@@ -276,11 +284,15 @@ export interface ProjectExtensionPlanOptions {
 }
 
 /**
- * `source` records where unchanged code came from: a named reference resolved to the very bytes
- * the project holds, which is how an embedded copy of unknown origin gets one.
+ * `source` records a verified publication or runtime declaration for unchanged code.
  */
 export type ProjectExtensionChange =
   'none' | 'source' | 'format' | 'version' | 'version-and-format';
+
+type ProjectExtensionRuntime = Pick<
+  ProjectExtension,
+  'execution' | 'capabilities' | 'dependencies'
+>;
 
 export interface ProjectExtensionPlanStep {
   readonly id: string;
@@ -290,17 +302,18 @@ export interface ProjectExtensionPlanStep {
     sha256: string;
     version?: string;
     source: ProjectExtensionSource;
-  }>;
+  }> &
+    ProjectExtensionRuntime;
   readonly to: Readonly<{
     format: Sb3SaveFormat;
     sha256: string;
     version?: string;
     url?: string;
     source: ProjectExtensionSource;
-    execution: 'sandboxed' | 'unsandboxed';
     /** The exact published reference the candidate was resolved from. */
     reference?: string;
-  }>;
+  }> &
+    ProjectExtensionRuntime;
   readonly apiChanges: readonly ExtensionApiCompatibilityChange[];
   readonly diagnostics: readonly ProjectExtensionDiagnostic[];
   readonly blocked: boolean;
@@ -313,8 +326,28 @@ export interface ProjectExtensionPlan {
   readonly blocked: boolean;
 }
 
-/** The resolved candidates, kept out of the plan so a plan can be shown and serialized. */
-const candidatesOf = new WeakMap<ProjectExtensionPlan, ReadonlyMap<string, PublishedExtension>>();
+interface PlannedPublication {
+  readonly bytes: Uint8Array;
+  readonly lock: ExtensionArtifactLock;
+}
+
+/** Verified publication snapshots kept out of the plan so a plan can be serialized. */
+const candidatesOf = new WeakMap<ProjectExtensionPlan, ReadonlyMap<string, PlannedPublication>>();
+
+type DraftStep = Omit<ProjectExtensionPlanStep, 'blocked' | 'diagnostics'> & {
+  readonly diagnostics: ProjectExtensionDiagnostic[];
+};
+
+const sameIdentifiers = (before: readonly string[], after: readonly string[]) =>
+  before.length === after.length && before.every((value) => after.includes(value));
+
+function sameRuntime(before: ProjectExtensionRuntime, after: ProjectExtensionRuntime): boolean {
+  return (
+    before.execution === after.execution &&
+    sameIdentifiers(before.dependencies, after.dependencies) &&
+    sameIdentifiers(before.capabilities, after.capabilities)
+  );
+}
 
 const isReference = (format: Sb3SaveFormat) =>
   format === 'remote-cacheable' || format === 'remote-non-cacheable';
@@ -426,6 +459,56 @@ async function verifyAddress(
   }
 }
 
+/** Validate the graph that will reach the Loader after every selected change. */
+function validatePlannedDependencies(payloads: readonly Sb3ExtensionPayload[], steps: DraftStep[]) {
+  const revised = steps.filter((step) => !sameRuntime(step.from, step.to));
+  if (!revised.length) return;
+
+  const specs = new Map(payloads.flatMap(({id, spec}) => (spec ? [[id, spec] as const] : [])));
+  for (const {id, change, to} of steps) {
+    if (change === 'none') continue;
+    specs.set(id, {
+      id,
+      source: {type: 'embedded-data'},
+      sha256: to.sha256,
+      execution: to.execution,
+      capabilities: to.capabilities,
+      dependencies: to.dependencies,
+    });
+  }
+
+  let missingDependency = false;
+  for (const step of revised) {
+    for (const dependency of step.to.dependencies) {
+      if (specs.has(dependency)) continue;
+      missingDependency = true;
+      step.diagnostics.push(
+        diagnostic(
+          'DEPENDENCY_MISSING',
+          'error',
+          `Required extension ${dependency} is absent from the resulting Plus Manifest. Include it in the project and the update plan if needed.`,
+        ),
+      );
+    }
+  }
+  if (missingDependency) return;
+
+  // Use the same validator that orders the runtime graph. Existing v2 build entries are valid too.
+  try {
+    validateManifest({schemaVersion: 2, extensions: [...specs.values()]});
+  } catch (error) {
+    if (!(error instanceof LoaderError)) throw error;
+    const step = revised.find(({id}) => id === error.extensionId) ?? revised[0]!;
+    step.diagnostics.push(
+      diagnostic(
+        error.code === 'DEPENDENCY_CYCLE' ? 'DEPENDENCY_CYCLE' : 'RUNTIME_CONTRACT_INVALID',
+        'error',
+        error.extensionId ? `${error.extensionId}: ${error.message}` : error.message,
+      ),
+    );
+  }
+}
+
 /**
  * Resolve, verify and check every requested change, without changing anything.
  *
@@ -447,8 +530,8 @@ export async function planProjectExtensionUpdate(
 ): Promise<ProjectExtensionPlan> {
   const state = await read(archive, project);
   const byId = new Map(state.extensions.map((extension) => [extension.id, extension]));
-  const steps: ProjectExtensionPlanStep[] = [];
-  const candidates = new Map<string, PublishedExtension>();
+  const drafts: DraftStep[] = [];
+  const candidates = new Map<string, PlannedPublication>();
   for (const [id, request] of Object.entries(requests)) {
     const current = byId.get(id);
     if (!current)
@@ -498,16 +581,20 @@ export async function planProjectExtensionUpdate(
     let toVersion = current.version;
     let toSource = current.source;
     let execution = current.execution;
+    let capabilities = current.capabilities;
+    let dependencies = current.dependencies;
+    if (candidate && candidate.distribution.id !== id) {
+      diagnostics.push(
+        diagnostic(
+          'ID_MISMATCH',
+          'error',
+          `${reference} publishes extension ${candidate.distribution.id}, not ${id}.`,
+        ),
+      );
+      candidate = undefined;
+    }
     if (candidate) {
       const {distribution} = candidate;
-      if (distribution.id !== id)
-        diagnostics.push(
-          diagnostic(
-            'ID_MISMATCH',
-            'error',
-            `${reference} publishes extension ${distribution.id}, not ${id}.`,
-          ),
-        );
       const exactRequest = request.version !== undefined && request.version !== 'latest';
       if (isPrerelease(distribution.version)) {
         if (exactRequest)
@@ -535,10 +622,44 @@ export async function planProjectExtensionUpdate(
             `Goes back from ${current.version} to ${distribution.version}.`,
           ),
         );
-      toSha = artifactSHA256(candidate.bytes);
+      const verifiedLock = lockPublishedExtension(candidate);
+      toSha = verifiedLock.bundleSHA256;
       toVersion = distribution.version;
-      toSource = sourceOf(lockPublishedExtension(candidate));
-      candidates.set(id, candidate);
+      toSource = sourceOf(verifiedLock);
+      candidates.set(id, {bytes: candidate.bytes, lock: verifiedLock});
+      const runtime = distribution.formatVersion === 2 ? distribution.runtime : undefined;
+      if (runtime) {
+        capabilities = Object.freeze([...runtime.capabilities]);
+        dependencies = Object.freeze([...runtime.dependencies]);
+        if (!sameIdentifiers(current.dependencies, dependencies))
+          diagnostics.push(
+            diagnostic(
+              'DEPENDENCIES_CHANGED',
+              'info',
+              `Required extensions change from [${current.dependencies.join(', ')}] to [${dependencies.join(', ')}].`,
+            ),
+          );
+        if (!sameIdentifiers(current.capabilities, capabilities)) {
+          const addsCapabilities = capabilities.some(
+            (capability) => !current.capabilities.includes(capability),
+          );
+          diagnostics.push(
+            diagnostic(
+              'CAPABILITIES_CHANGED',
+              addsCapabilities ? (request.allowExecutionChange ? 'warning' : 'error') : 'info',
+              `Declared capabilities change from [${current.capabilities.join(', ')}] to [${capabilities.join(', ')}].`,
+            ),
+          );
+        }
+      } else if (toSha !== current.sha256) {
+        diagnostics.push(
+          diagnostic(
+            'RUNTIME_CONTRACT_UNVERIFIED',
+            current.capabilities.length || current.dependencies.length ? 'error' : 'warning',
+            'This publication does not declare the extension dependencies or capabilities of the new code.',
+          ),
+        );
+      }
       if (toSha !== current.sha256) {
         const next = parseExtensionApiManifest(candidate.apiBytes, {expectedId: id});
         const used = usedOpcodes(project, id);
@@ -580,6 +701,8 @@ export async function planProjectExtensionUpdate(
             ),
           );
         }
+      }
+      if (toSha !== current.sha256 || runtime) {
         if (distribution.execution === 'unsandboxed' && current.execution === 'sandboxed') {
           diagnostics.push(
             diagnostic(
@@ -597,23 +720,15 @@ export async function planProjectExtensionUpdate(
         }
       }
     }
-    for (const dependency of current.dependencies)
-      if (!byId.has(dependency))
-        diagnostics.push(
-          diagnostic(
-            'DEPENDENCY_MISSING',
-            'warning',
-            `Declared dependency ${dependency} is not in this project.`,
-          ),
-        );
 
+    const targetRuntime = {execution, capabilities, dependencies};
     const versionChanges = toSha !== current.sha256;
     // The same bytes can be published under another version. Asking for that version records it
     // as their source, with its address, instead of silently keeping the old record.
     const sourceChanges =
       !versionChanges &&
       candidate !== undefined &&
-      (!lock || !sameSource(current.source, toSource));
+      (!lock || !sameSource(current.source, toSource) || !sameRuntime(current, targetRuntime));
     let url: string | undefined =
       request.url ??
       ((versionChanges || sourceChanges) && candidate
@@ -678,32 +793,40 @@ export async function planProjectExtensionUpdate(
           : url !== undefined && url !== current.url
             ? 'format'
             : 'none';
-    steps.push(
-      Object.freeze({
-        id,
-        change,
-        from: Object.freeze({
-          format: current.format,
-          sha256: current.sha256,
-          ...(current.version ? {version: current.version} : {}),
-          source: current.source,
-        }),
-        to: Object.freeze({
-          format: targetFormat,
-          sha256: toSha,
-          ...(toVersion ? {version: toVersion} : {}),
-          ...(url ? {url} : {}),
-          source: toSource,
-          execution,
-          ...(candidate && reference ? {reference} : {}),
-        }),
-        apiChanges: Object.freeze(apiChanges),
-        diagnostics: Object.freeze(diagnostics),
-        blocked: diagnostics.some((item) => item.severity === 'error'),
+    drafts.push({
+      id,
+      change,
+      from: Object.freeze({
+        format: current.format,
+        sha256: current.sha256,
+        ...(current.version ? {version: current.version} : {}),
+        source: current.source,
+        execution: current.execution,
+        capabilities: current.capabilities,
+        dependencies: current.dependencies,
       }),
-    );
+      to: Object.freeze({
+        format: targetFormat,
+        sha256: toSha,
+        ...(toVersion ? {version: toVersion} : {}),
+        ...(url ? {url} : {}),
+        source: toSource,
+        ...targetRuntime,
+        ...(candidate && reference ? {reference} : {}),
+      }),
+      apiChanges: Object.freeze(apiChanges),
+      diagnostics,
+    });
   }
   signal?.throwIfAborted();
+  validatePlannedDependencies(state.payloads, drafts);
+  const steps = drafts.map((step) =>
+    Object.freeze({
+      ...step,
+      diagnostics: Object.freeze(step.diagnostics),
+      blocked: step.diagnostics.some(({severity}) => severity === 'error'),
+    }),
+  );
   const plan: ProjectExtensionPlan = Object.freeze({
     input: await fingerprint(archive, project, state.payloads),
     steps: Object.freeze(steps),
@@ -772,6 +895,7 @@ export async function applyProjectExtensionUpdate(
   const locks = new Map(readLocks(archive).locks);
   const payloadById = new Map(state.payloads.map((payload) => [payload.id, payload]));
   const changes: Record<string, Sb3ExtensionFormatChange> = {};
+  const required = new Set(steps.flatMap(({to}) => to.dependencies));
 
   for (const step of steps) {
     const payload = payloadById.get(step.id)!;
@@ -782,14 +906,25 @@ export async function applyProjectExtensionUpdate(
         `The candidate for ${step.id} is not the one the plan showed.`,
         'PLAN_MISMATCH',
       );
-    if (step.change === 'format' || step.change === 'source') {
+    if ((step.change === 'format' || step.change === 'source') && sameRuntime(step.from, step.to)) {
+      // A selected legacy data extension can satisfy another step's dependency. Give it a
+      // Manifest entry before conversion so the loader sees the whole plan together.
+      if (!payload.spec && required.has(step.id))
+        specs.push({
+          id: step.id,
+          source: {type: 'embedded-data'},
+          execution: step.from.execution,
+          sha256: step.from.sha256,
+          capabilities: step.from.capabilities,
+          dependencies: step.from.dependencies,
+        });
       changes[step.id] = {
         format: step.to.format,
         ...(step.to.url ? {url: step.to.url} : {}),
         ...(step.to.version ? {version: step.to.version} : {}),
       };
       // A reference that resolved to these very bytes is now their recorded source.
-      if (candidate) locks.set(step.id, lockPublishedExtension(candidate));
+      if (candidate) locks.set(step.id, candidate.lock);
       continue;
     }
     if (!candidate)
@@ -805,21 +940,25 @@ export async function applyProjectExtensionUpdate(
       source: {type: 'embedded-data', ...(step.to.url ? {url: step.to.url} : {})},
       execution: step.to.execution,
       sha256: step.to.sha256,
-      version: candidate.distribution.version,
+      version: step.to.version,
       ...(payload.spec?.publisher === undefined ? {} : {publisher: payload.spec.publisher}),
-      capabilities: [...(payload.spec?.capabilities ?? [])],
-      dependencies: [...(payload.spec?.dependencies ?? [])],
+      capabilities: step.to.capabilities,
+      dependencies: step.to.dependencies,
     };
     const index = specs.findIndex((item) => item.id === step.id);
     if (index >= 0) specs[index] = spec;
     else specs = [...specs, spec];
-    locks.set(step.id, lockPublishedExtension(candidate));
+    locks.set(step.id, candidate.lock);
     if (step.to.format !== 'embedded-data')
       changes[step.id] = {format: step.to.format, ...(step.to.url ? {url: step.to.url} : {})};
   }
   nextProject.extensionURLs = urls;
   if (specs.length)
-    nextProject.turboWarpPlus = {...(manifest ?? {}), schemaVersion: 1, extensions: specs};
+    nextProject.turboWarpPlus = {
+      ...(manifest ?? {}),
+      schemaVersion: manifest?.schemaVersion ?? 1,
+      extensions: specs,
+    };
   if (locks.size) {
     const order = state.payloads.map((payload) => payload.id).filter((id) => locks.has(id));
     for (const id of locks.keys()) if (!order.includes(id)) order.push(id);
@@ -836,11 +975,21 @@ export async function applyProjectExtensionUpdate(
         ...(signal ? {signal} : {}),
       })
     : {archive: nextArchive, project: nextProject};
-  // The result must read back as the plan said: every step's form and digest.
+  // The result must read back as the plan said, including its runtime requirements.
   const check = await readSb3Extensions(converted.archive, converted.project);
   for (const step of steps) {
     const result = check.find((payload) => payload.id === step.id);
-    if (!result || result.format !== step.to.format || result.sha256 !== step.to.sha256)
+    if (
+      !result ||
+      result.format !== step.to.format ||
+      result.sha256 !== step.to.sha256 ||
+      result.spec?.version !== step.to.version ||
+      !sameRuntime(step.to, {
+        execution: result.spec?.execution ?? 'sandboxed',
+        capabilities: result.spec?.capabilities ?? [],
+        dependencies: result.spec?.dependencies ?? [],
+      })
+    )
       throw new ProjectExtensionError(
         `Extension ${step.id} did not end up as planned.`,
         'APPLY_MISMATCH',

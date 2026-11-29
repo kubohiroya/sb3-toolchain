@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@kubohiroya/turbowarp-extension-loader':
+        specifier: 0.18.1
+        version: 0.18.1
       '@kubohiroya/turbowarp-extension-manifest':
         specifier: 0.9.1
         version: 0.9.1
