@@ -108,9 +108,15 @@ sb3-toolchain build app --output dist/project.sb3 --strip-tests
 
 `--strip-tests` removes every script under a test hat and the comments attached to its blocks from
 the generated `project.json`. Other scripts, variables, lists, extensions, and coordinates are
-unchanged, and so is the expanded source. Both builds are deterministic, but they are different
-files, so record which one you released. An HTML file packaged from the stripped SB3 contains no
-test scripts either. Omit the option and rebuild to keep the tests again.
+unchanged, and so is the expanded source. An HTML file packaged from the stripped SB3 contains no
+test scripts either. Omit the option and rebuild from the original expanded source to keep the tests.
+
+The generated SB3 records the explicit option in `project.json` as
+`"turboWarpPlusBuild": {"schemaVersion": 1, "tests": "strip"}`, even when the source has no test hats.
+A default build omits this marker, including when it rebuilds a previously stripped SB3. It cannot
+recover scripts that were already removed. If the source has unrecognized data under this key,
+a default build preserves it and `--strip-tests` reports an error. Each mode produces its own
+deterministic SB3.
 
 In addition to project-specific tests, open the generated SB3 in TurboWarp and verify startup, primary
 operations, images, sounds, and embedded extension behavior.

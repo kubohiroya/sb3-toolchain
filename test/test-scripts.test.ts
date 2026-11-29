@@ -9,10 +9,14 @@ import {strFromU8, unzipSync} from 'fflate';
 import {expect, test} from 'vitest';
 
 import {parseCliArguments} from '../src/cli';
-import {createDeterministicSb3, stripTestScripts} from '../src/index';
+import {createDeterministicSb3, importSb3, stripTestScripts} from '../src/index';
 import type {ProjectJson} from '../src/index';
 
 const fixtureSourceDirectory = fileURLToPath(new URL('./fixtures/minimal-source', import.meta.url));
+
+function readBuiltProject(archive: Uint8Array) {
+  return JSON.parse(strFromU8(unzipSync(archive)['project.json']));
+}
 
 function projectWithTests(): ProjectJson {
   return {
@@ -102,27 +106,80 @@ test('builds deterministic SB3 archives with tests kept or stripped', async () =
       comments: object;
     };
     Object.assign(project.targets[0], {blocks, comments});
-    await writeFile(projectPath, `${JSON.stringify(project, null, 2)}\n`);
+    const sourceProject = `${JSON.stringify(project, null, 2)}\n`;
+    await writeFile(projectPath, sourceProject);
 
-    const builtBlocks = (archive: Uint8Array): string[] =>
-      Object.keys(JSON.parse(strFromU8(unzipSync(archive)['project.json'])).targets[0].blocks);
     const [kept, keptAgain, stripped, strippedAgain] = await Promise.all([
       createDeterministicSb3(sourceDirectory),
       createDeterministicSb3(sourceDirectory),
       createDeterministicSb3(sourceDirectory, {stripTests: true}),
       createDeterministicSb3(sourceDirectory, {stripTests: true}),
     ]);
+    const keptProject = readBuiltProject(kept.archive);
+    const strippedProject = readBuiltProject(stripped.archive);
     expect(kept.testStrip).toBeNull();
     expect(Buffer.from(kept.archive)).toStrictEqual(Buffer.from(keptAgain.archive));
-    expect(builtBlocks(kept.archive)).toHaveLength(8);
+    expect(Object.keys(keptProject.targets[0].blocks)).toHaveLength(8);
+    expect(keptProject).not.toHaveProperty('turboWarpPlusBuild');
     expect(stripped.testStrip).toStrictEqual({
       removedBlockCount: 5,
       removedCommentCount: 1,
       removedScriptCount: 2,
     });
-    expect(builtBlocks(stripped.archive)).toStrictEqual(['flag', 'say', 'loose']);
+    expect(Object.keys(strippedProject.targets[0].blocks)).toStrictEqual(['flag', 'say', 'loose']);
+    expect(strippedProject.turboWarpPlusBuild).toStrictEqual({schemaVersion: 1, tests: 'strip'});
     expect(Buffer.from(stripped.archive)).toStrictEqual(Buffer.from(strippedAgain.archive));
     expect(Buffer.from(stripped.archive)).not.toStrictEqual(Buffer.from(kept.archive));
+    expect(await readFile(projectPath, 'utf8')).toBe(sourceProject);
+  } finally {
+    await rm(directory, {recursive: true, force: true});
+  }
+});
+
+test('records explicit strip without test hats and uses the current mode when rebuilt', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'sb3-toolchain-strip-metadata-'));
+  try {
+    const [kept, stripped] = await Promise.all([
+      createDeterministicSb3(fixtureSourceDirectory),
+      createDeterministicSb3(fixtureSourceDirectory, {stripTests: true}),
+    ]);
+    expect(stripped.testStrip?.removedScriptCount).toBe(0);
+    expect(readBuiltProject(stripped.archive).turboWarpPlusBuild).toStrictEqual({
+      schemaVersion: 1,
+      tests: 'strip',
+    });
+
+    const inputPath = path.join(directory, 'stripped.sb3');
+    const outputDirectory = path.join(directory, 'imported');
+    await writeFile(inputPath, stripped.archive);
+    await importSb3({inputPath, outputDirectory});
+
+    const [rebuiltKeep, rebuiltStrip] = await Promise.all([
+      createDeterministicSb3(outputDirectory),
+      createDeterministicSb3(outputDirectory, {stripTests: true}),
+    ]);
+    expect(rebuiltKeep.archive).toStrictEqual(kept.archive);
+    expect(rebuiltStrip.archive).toStrictEqual(stripped.archive);
+  } finally {
+    await rm(directory, {recursive: true, force: true});
+  }
+});
+
+test('preserves unrecognized build metadata and refuses to overwrite it when stripping', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'sb3-toolchain-unknown-build-metadata-'));
+  try {
+    await cp(fixtureSourceDirectory, directory, {recursive: true});
+    const projectPath = path.join(directory, 'project.source.json');
+    const project = JSON.parse(await readFile(projectPath, 'utf8'));
+    const metadata = {schemaVersion: 1, tests: 'strip', anotherSetting: true};
+    project.turboWarpPlusBuild = metadata;
+    await writeFile(projectPath, `${JSON.stringify(project, null, 2)}\n`);
+
+    const kept = await createDeterministicSb3(directory);
+    expect(readBuiltProject(kept.archive).turboWarpPlusBuild).toStrictEqual(metadata);
+    await expect(createDeterministicSb3(directory, {stripTests: true})).rejects.toThrow(
+      'unrecognized turboWarpPlusBuild metadata',
+    );
   } finally {
     await rm(directory, {recursive: true, force: true});
   }

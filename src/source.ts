@@ -398,6 +398,23 @@ export async function createDeterministicSb3(
   }
   project.extensionURLs = extensionUrls;
 
+  const buildMetadata = project.turboWarpPlusBuild;
+  const hasStripMarker =
+    isObject(buildMetadata) &&
+    Object.keys(buildMetadata).length === 2 &&
+    buildMetadata.schemaVersion === 1 &&
+    buildMetadata.tests === 'strip';
+  if (stripTests) {
+    assert(
+      !Object.hasOwn(project, 'turboWarpPlusBuild') || hasStripMarker,
+      'Cannot record test stripping: project.json already contains unrecognized turboWarpPlusBuild metadata.',
+    );
+    project.turboWarpPlusBuild = {schemaVersion: 1, tests: 'strip'};
+  } else if (hasStripMarker) {
+    // A rebuilt artifact records the current build mode, not the mode of its imported source.
+    delete project.turboWarpPlusBuild;
+  }
+
   const archiveEntries: Record<string, Uint8Array> = {};
   // The screen state keeps its place in the archive; one the Editor wrote after the import goes last.
   const entryNames = [...projectAssets.archiveEntries];
