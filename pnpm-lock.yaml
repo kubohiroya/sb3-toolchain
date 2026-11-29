@@ -12,11 +12,11 @@ importers:
         specifier: 0.9.1
         version: 0.9.1
       '@kubohiroya/turbowarp-plus-editor-test':
-        specifier: 0.6.0
-        version: 0.6.0
+        specifier: 0.6.1
+        version: 0.6.1
       '@kubohiroya/turbowarp-sb3-save-format':
-        specifier: 0.8.0
-        version: 0.8.0
+        specifier: 0.8.1
+        version: 0.8.1
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
@@ -152,19 +152,19 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kubohiroya/turbowarp-extension-loader@0.17.0':
-    resolution: {integrity: sha512-b40c0H35l3CtbXsNWi4Aq01kk2XyvvNlJKcJhxfObAPaWvxJiWzcl/0ZPuMDvWihqnKhKk004pmWBAitL/hj9A==}
+  '@kubohiroya/turbowarp-extension-loader@0.18.1':
+    resolution: {integrity: sha512-xi6ijdZ3wwMoVVQ5MmanYTkt5Aenumm/uz1FXP/uzClvT/4FpDA4ATfmjvpebj3E39gXyuoqw77AV2xa8mo/RQ==}
     engines: {node: '>=26'}
 
   '@kubohiroya/turbowarp-extension-manifest@0.9.1':
     resolution: {integrity: sha512-/RfNPvFGFskDPTIo1rzNCdfkNVp7XdyIPG0TGqRR09CHm5eonJPfDanDvNFQcsUIuPfnlUyVaYJXDUiqzpgHDA==}
     engines: {node: '>=24'}
 
-  '@kubohiroya/turbowarp-plus-editor-test@0.6.0':
-    resolution: {integrity: sha512-KB5gZLSg2UDk4Kfck9H2ocQXVQlMtVOvl2i0JZP8Q5unqtMl7LmRgCMePvtRRzHynwgm8dPTv17k4lCN+GRteQ==}
+  '@kubohiroya/turbowarp-plus-editor-test@0.6.1':
+    resolution: {integrity: sha512-4P3j2CxFPyu1woQ7+fzsyOlW/KyUOdZNTFF6eYXpky7KQpoqSFRQDceUWwbHnfHg9biyUJJPcZCC3rrYRXZcwQ==}
 
-  '@kubohiroya/turbowarp-sb3-save-format@0.8.0':
-    resolution: {integrity: sha512-LR34xjV31lDV1BZj9NfocgvpE4DyuX+tUB3MxsgPcV8h6z6W2EefDoFRnpN9nYOL7ttsGRBCJVEZOFKr09q+2Q==}
+  '@kubohiroya/turbowarp-sb3-save-format@0.8.1':
+    resolution: {integrity: sha512-SfnIJ1+j//M9DAhCWTHdBsQuPrlW34X4ORxJ+NcHH1N5acK/dUlNIyFzNWzE9WlsJrE5x86UrLpgdFlaqEnUNA==}
     engines: {node: '>=24'}
     peerDependencies:
       react: ^16.14.0 || ^17 || ^18 || ^19
@@ -1367,15 +1367,15 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kubohiroya/turbowarp-extension-loader@0.17.0': {}
+  '@kubohiroya/turbowarp-extension-loader@0.18.1': {}
 
   '@kubohiroya/turbowarp-extension-manifest@0.9.1': {}
 
-  '@kubohiroya/turbowarp-plus-editor-test@0.6.0': {}
+  '@kubohiroya/turbowarp-plus-editor-test@0.6.1': {}
 
-  '@kubohiroya/turbowarp-sb3-save-format@0.8.0':
+  '@kubohiroya/turbowarp-sb3-save-format@0.8.1':
     dependencies:
-      '@kubohiroya/turbowarp-extension-loader': 0.17.0
+      '@kubohiroya/turbowarp-extension-loader': 0.18.1
       '@turbowarp/jszip': 3.12.0
 
   '@noble/hashes@2.4.0': {}
