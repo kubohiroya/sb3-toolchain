@@ -12,6 +12,7 @@ import {
 import {API_MANIFEST} from '@kubohiroya/turbowarp-extension-manifest/distribution';
 import {readPackageResourceDeclaration} from '@kubohiroya/turbowarp-extension-manifest/resources';
 import type {Plugin} from 'rolldown';
+import {checkStandardExtensionTypes} from './standard-extension-typecheck.ts';
 
 const virtualRoot = '/__turbowarp_extension_source__';
 const unsupportedRequire = 'turbowarp:standard-build-commonjs';
@@ -19,6 +20,8 @@ const rootFiles = [BUILD_PROFILE_FILENAME, 'package.json', 'pnpm-lock.yaml'];
 const windowsDeviceName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
 const sourcePath =
   /^src\/(?:[\p{L}\p{M}\p{N}_-][\p{L}\p{M}\p{N}_. -]*\/)*[\p{L}\p{M}\p{N}_-][\p{L}\p{M}\p{N}_. -]*\.(?:ts|js|json)$/u;
+const isRelativeSourceImport = (request: string) =>
+  /^\.\.?\//u.test(request) && !/[\\\u0000-\u001f\u007f?#:%]/u.test(request);
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const encode = (value: string) => Buffer.from(value, 'utf8');
 // Updated together with the host-owned compiler dependency and its lockfile entry.
@@ -58,6 +61,8 @@ export interface StandardBuildOptions {
   source?: StandardBuildSource;
   expectedSnapshotSHA256?: string;
   expectedLockfileSHA256?: string;
+  /** Require the host-owned TypeScript checker to pass before returning any output. */
+  typeCheck?: boolean;
 }
 
 function validateBundle(ast: unknown) {
@@ -104,9 +109,11 @@ export async function buildStandardExtension(
     source = {kind: 'local-snapshot'},
     expectedSnapshotSHA256,
     expectedLockfileSHA256,
+    typeCheck = false,
   }: StandardBuildOptions = {},
 ): Promise<StandardExtensionBuild> {
   signal?.throwIfAborted();
+  if (typeof typeCheck !== 'boolean') throw new Error('Invalid standard build type-check option');
   if (
     source.kind !== 'local-snapshot' &&
     (source.kind !== 'github' ||
@@ -181,6 +188,18 @@ export async function buildStandardExtension(
     License: settings.license,
     Unsandboxed: settings.unsandboxed ? 'required' : 'not-needed',
   };
+  const resolveRelativeSource = (importer: string, request: string, declarations = false) => {
+    const target = path.join(path.dirname(importer), request);
+    const hasExtension = Boolean(path.extname(target));
+    const options = hasExtension
+      ? [target, target.replace(/\.js$/u, '.ts')]
+      : [`${target}.ts`, `${target}.js`, `${target}/index.ts`];
+    if (declarations) {
+      if (hasExtension) options.push(target.replace(/\.(ts|js)$/u, '.d.ts'));
+      else options.push(`${target}.d.ts`, `${target}/index.d.ts`);
+    }
+    return options.find((option) => sourcePath.test(option) && inputs.has(option));
+  };
   const plugin: Plugin = {
     name: 'standard-extension-snapshot',
     resolveId(request, importer, {kind}) {
@@ -191,16 +210,11 @@ export async function buildStandardExtension(
       if (
         kind !== 'import-statement' ||
         !importer?.startsWith(`${virtualRoot}/`) ||
-        !/^\.\.?\//u.test(request) ||
-        /[\\\u0000-\u001f\u007f?#:%]/u.test(request)
+        !isRelativeSourceImport(request)
       ) {
         throw new Error('The standard build only supports static relative source imports');
       }
-      const target = path.join(path.dirname(importer.slice(virtualRoot.length + 1)), request);
-      const options = path.extname(target)
-        ? [target, target.replace(/\.js$/u, '.ts')]
-        : [`${target}.ts`, `${target}.js`, `${target}/index.ts`];
-      const file = options.find((option) => sourcePath.test(option) && inputs.has(option));
+      const file = resolveRelativeSource(importer.slice(virtualRoot.length + 1), request);
       if (!file) throw new Error('Relative import does not resolve inside the source snapshot');
       return `${virtualRoot}/${file}`;
     },
@@ -228,6 +242,7 @@ export async function buildStandardExtension(
     experimental: {attachDebugInfo: 'none'},
     plugins: [plugin],
   });
+  let result: StandardExtensionBuild;
   try {
     signal?.throwIfAborted();
     const {output} = await build.generate({
@@ -292,7 +307,7 @@ export async function buildStandardExtension(
       ),
     );
     outputs[marker] = sha256(files.get(marker)!);
-    return {
+    result = {
       files,
       measurements: {
         inputBytes: size,
@@ -314,4 +329,16 @@ export async function buildStandardExtension(
   } finally {
     await build.close();
   }
+  if (typeCheck) {
+    await checkStandardExtensionTypes(
+      inputs,
+      profile.entry,
+      (importer, request) => {
+        if (isRelativeSourceImport(request)) return resolveRelativeSource(importer, request, true);
+      },
+      signal,
+    );
+    signal?.throwIfAborted();
+  }
+  return result;
 }

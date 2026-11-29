@@ -2,12 +2,17 @@
 
 import {createHash} from 'node:crypto';
 import {SourceMap} from 'node:module';
+import {fileURLToPath} from 'node:url';
 import {runInNewContext} from 'node:vm';
 
 import {describe, expect, it} from 'vitest';
 
 import {buildStandardExtension} from '../src/standard-extension-build.js';
 import {standardBuildFixture as fixture} from './standard-build-fixture';
+
+const scratchDeclarations = Buffer.from(
+  'declare const Scratch: {extensions: {register(extension: object): void}};',
+);
 
 describe('standard extension build', () => {
   it('reproduces an offline bundle, API, verified marker and original position from an input snapshot', async () => {
@@ -47,6 +52,63 @@ describe('standard extension build', () => {
     await expect(buildStandardExtension(fixture({id: '7greet'}))).rejects.toThrow(
       'The extension ID must start with an ASCII letter',
     );
+  });
+
+  it('can require TypeScript checking without changing a successful build or its receipt', async () => {
+    const snapshot = fixture();
+    snapshot.set(
+      'src/globals.d.ts',
+      Buffer.from(
+        `import type {ScratchApi} from './host-types.js'; declare global {const Scratch: ScratchApi;}`,
+      ),
+    );
+    snapshot.set(
+      'src/host-types.d.ts',
+      Buffer.from('export interface ScratchApi {extensions: {register(extension: object): void}}'),
+    );
+    snapshot.set(
+      'src/index.ts',
+      Buffer.concat([
+        Buffer.from('/// <reference no-default-lib="true" />\n'),
+        snapshot.get('src/index.ts')!,
+      ]),
+    );
+    const emitted = await buildStandardExtension(snapshot);
+    await expect(buildStandardExtension(snapshot, {typeCheck: true})).resolves.toStrictEqual(
+      emitted,
+    );
+  });
+
+  it('reports a semantic type error as a relative coordinate before returning any build', async () => {
+    const snapshot = fixture();
+    snapshot.set('src/globals.d.ts', scratchDeclarations);
+    snapshot.set(
+      'src/greeting.ts',
+      Buffer.from(
+        'import message from "./message.json";\nexport function greeting(): number {\n  return message.text;\n}',
+      ),
+    );
+    await expect(buildStandardExtension(snapshot)).resolves.toHaveProperty('files');
+    await expect(buildStandardExtension(snapshot, {typeCheck: true})).rejects.toMatchObject({
+      code: 'TYPE_ERROR',
+      errors: [{code: 'TYPE_ERROR', loc: {file: 'src/greeting.ts', line: 3, column: 2}}],
+    });
+  });
+
+  it('does not let a TypeScript directive read files from the host filesystem', async () => {
+    const snapshot = fixture();
+    snapshot.set('src/globals.d.ts', scratchDeclarations);
+    const external = fileURLToPath(
+      new URL('./standard-build-fixture.ts', import.meta.url),
+    ).replaceAll('\\', '/');
+    snapshot.set(
+      'src/index.ts',
+      Buffer.from(`/// <reference path="${external}" />\nScratch.extensions.register({});`),
+    );
+    await expect(buildStandardExtension(snapshot, {typeCheck: true})).rejects.toMatchObject({
+      code: 'TYPE_ERROR',
+      errors: [{code: 'TYPE_ERROR', loc: {file: 'src/index.ts', line: 1, column: 21}}],
+    });
   });
 
   it.each(['con', 'prn', 'aux', 'nul', 'com1', 'com9', 'lpt1', 'lpt9'])(
