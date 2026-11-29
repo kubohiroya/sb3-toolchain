@@ -242,6 +242,7 @@ export async function buildStandardExtension(
     experimental: {attachDebugInfo: 'none'},
     plugins: [plugin],
   });
+  let result: StandardExtensionBuild;
   try {
     signal?.throwIfAborted();
     const {output} = await build.generate({
@@ -277,17 +278,6 @@ export async function buildStandardExtension(
       throw new Error('Expected a single standalone extension with one source map');
     }
     validateBundle(parseAst(chunk.code));
-    if (typeCheck) {
-      await checkStandardExtensionTypes(
-        inputs,
-        profile.entry,
-        (importer, request) => {
-          if (isRelativeSourceImport(request))
-            return resolveRelativeSource(importer, request, true);
-        },
-        signal,
-      );
-    }
     signal?.throwIfAborted();
     const files = new Map<string, Uint8Array>([
       [bundleFile, encode(chunk.code)],
@@ -317,7 +307,7 @@ export async function buildStandardExtension(
       ),
     );
     outputs[marker] = sha256(files.get(marker)!);
-    return {
+    result = {
       files,
       measurements: {
         inputBytes: size,
@@ -339,4 +329,16 @@ export async function buildStandardExtension(
   } finally {
     await build.close();
   }
+  if (typeCheck) {
+    await checkStandardExtensionTypes(
+      inputs,
+      profile.entry,
+      (importer, request) => {
+        if (isRelativeSourceImport(request)) return resolveRelativeSource(importer, request, true);
+      },
+      signal,
+    );
+    signal?.throwIfAborted();
+  }
+  return result;
 }
