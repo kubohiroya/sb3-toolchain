@@ -15,8 +15,8 @@ importers:
         specifier: 0.6.0
         version: 0.6.0
       '@kubohiroya/turbowarp-sb3-save-format':
-        specifier: 0.7.3
-        version: 0.7.3
+        specifier: 0.8.0
+        version: 0.8.0
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
@@ -163,8 +163,8 @@ packages:
   '@kubohiroya/turbowarp-plus-editor-test@0.6.0':
     resolution: {integrity: sha512-KB5gZLSg2UDk4Kfck9H2ocQXVQlMtVOvl2i0JZP8Q5unqtMl7LmRgCMePvtRRzHynwgm8dPTv17k4lCN+GRteQ==}
 
-  '@kubohiroya/turbowarp-sb3-save-format@0.7.3':
-    resolution: {integrity: sha512-rrbYKB8/jiY+4baQKo7nhTGd6bWMz9t5+DT2MUD1bOhf0/Mtz5+pKBTh2xcLRkMjL9e/Nb8ESvTgUqEv7rCQZg==}
+  '@kubohiroya/turbowarp-sb3-save-format@0.8.0':
+    resolution: {integrity: sha512-LR34xjV31lDV1BZj9NfocgvpE4DyuX+tUB3MxsgPcV8h6z6W2EefDoFRnpN9nYOL7ttsGRBCJVEZOFKr09q+2Q==}
     engines: {node: '>=24'}
     peerDependencies:
       react: ^16.14.0 || ^17 || ^18 || ^19
@@ -1373,7 +1373,7 @@ snapshots:
 
   '@kubohiroya/turbowarp-plus-editor-test@0.6.0': {}
 
-  '@kubohiroya/turbowarp-sb3-save-format@0.7.3':
+  '@kubohiroya/turbowarp-sb3-save-format@0.8.0':
     dependencies:
       '@kubohiroya/turbowarp-extension-loader': 0.17.0
       '@turbowarp/jszip': 3.12.0
