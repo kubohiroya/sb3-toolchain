@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import {createHash} from 'node:crypto';
+import type {ExtensionRuntimeDeclaration} from '@kubohiroya/turbowarp-extension-manifest/distribution';
 import {strFromU8, strToU8, unzipSync, zipSync} from 'fflate';
 import {describe, expect, it} from 'vitest';
 import {extensionLocksEntry, lockPublishedExtension} from '../src/extension-artifact-lock';
@@ -19,9 +20,9 @@ const dataUrl = (value: string) =>
   `data:text/javascript;base64,${Buffer.from(value).toString('base64')}`;
 const bundleOf = (version: string) =>
   `// Name: Sample\n// ID: sample\n// License: MIT\n\n// extension ${version}\n`;
-const apiOf = (opcodes: string[]) =>
+const apiOf = (opcodes: string[], extensionId: string) =>
   JSON.stringify({
-    id,
+    id: extensionId,
     formatVersion: 1,
     blocks: opcodes.map((opcode) => ({opcode, blockType: 'COMMAND', arguments: []})),
     menus: [],
@@ -34,15 +35,24 @@ function published(
     opcodes = ['go'],
     execution = 'sandboxed',
     bundle = bundleOf(version),
-  }: {opcodes?: string[]; execution?: 'sandboxed' | 'unsandboxed'; bundle?: string} = {},
+    extensionId = id,
+    runtime,
+  }: {
+    opcodes?: string[];
+    execution?: 'sandboxed' | 'unsandboxed';
+    bundle?: string;
+    extensionId?: string;
+    runtime?: ExtensionRuntimeDeclaration;
+  } = {},
 ): PublishedExtension {
   const bytes = encode(bundle);
-  const apiBytes = encode(apiOf(opcodes));
+  const apiBytes = encode(apiOf(opcodes, extensionId));
+  const packageForExtension = extensionId === id ? packageName : `@outside-editor/${extensionId}`;
   return {
     distribution: {
-      formatVersion: 1,
-      id,
-      package: packageName,
+      ...(runtime ? {formatVersion: 2, runtime} : {formatVersion: 1}),
+      id: extensionId,
+      package: packageForExtension,
       version,
       name: 'Sample',
       description: 'Sample extension',
@@ -54,7 +64,7 @@ function published(
     },
     source: {
       provider: 'npm',
-      package: packageName,
+      package: packageForExtension,
       version,
       integrity: `sha512-${'A'.repeat(86)}==`,
     },
@@ -130,8 +140,8 @@ function lockedProject() {
           execution: 'sandboxed',
           sha256: hex(release.bytes),
           version: '1.0.0',
-          capabilities: [],
-          dependencies: [],
+          capabilities: [] as string[],
+          dependencies: [] as string[],
         },
       ],
     },
@@ -473,5 +483,176 @@ describe('project extension updates', () => {
       source: {kind: 'npm', version: '1.1.0'},
       diagnostics: [],
     });
+  });
+
+  it('applies the declared dependency and allowed capability change as one plan and persists it', async () => {
+    const {archive, project} = lockedProject();
+    const before = structuredClone({archive, project});
+    const candidate = published('1.1.0', {
+      runtime: {dependencies: ['other'], capabilities: ['network']},
+    });
+    const requests = {
+      [id]: {version: '1.1.0', format: 'embedded-file'},
+      other: {format: 'embedded-file'},
+    } as const;
+    const options = {resolve: async () => candidate};
+    const blocked = await planProjectExtensionUpdate(archive, project, requests, options);
+    expect(blocked.steps[0]!.diagnostics).toContainEqual(
+      expect.objectContaining({code: 'CAPABILITIES_CHANGED', severity: 'error'}),
+    );
+
+    const plan = await planProjectExtensionUpdate(
+      archive,
+      project,
+      {...requests, [id]: {...requests[id], allowExecutionChange: true}},
+      options,
+    );
+    expect(plan.blocked).toBe(false);
+    expect(plan.steps[0]).toMatchObject({
+      from: {dependencies: [], capabilities: []},
+      to: {dependencies: ['other'], capabilities: ['network']},
+    });
+    expect(plan.steps[0]!.diagnostics.map(({code, severity}) => [code, severity])).toEqual([
+      ['DEPENDENCIES_CHANGED', 'info'],
+      ['CAPABILITIES_CHANGED', 'warning'],
+    ]);
+
+    // The result holds the declaration the person saw even if a host changes its candidate object.
+    (candidate.distribution as {runtime: ExtensionRuntimeDeclaration}).runtime = {
+      dependencies: ['unlisted'],
+      capabilities: ['filesystem'],
+    };
+    const result = await applyProjectExtensionUpdate(archive, project, plan);
+    expect({archive, project}).toEqual(before);
+    expect(result.archive['extensions/other.js']).toEqual(encode('// other\n'));
+    const {'project.json': json, ...saved} = unzipSync(
+      zipSync({
+        ...result.archive,
+        'project.json': strToU8(JSON.stringify(result.project)),
+      }),
+    );
+    const extensions = await listProjectExtensions(saved, JSON.parse(strFromU8(json!)));
+    expect(extensions).toContainEqual(
+      expect.objectContaining({
+        id,
+        dependencies: ['other'],
+        capabilities: ['network'],
+        source: {kind: 'npm', package: packageName, version: '1.1.0'},
+      }),
+    );
+    const lock = JSON.parse(strFromU8(saved[extensionLocksEntry]!));
+    expect(lock.extensions[0].artifactLock.provenance.distribution.runtime).toEqual({
+      dependencies: ['other'],
+      capabilities: ['network'],
+    });
+  });
+
+  it('blocks a dependency missing from the resulting manifest and a cycle across two updates', async () => {
+    const {archive, project} = lockedProject();
+    const before = structuredClone({archive, project});
+    const sampleRelease = published('1.1.0', {
+      runtime: {dependencies: ['other'], capabilities: []},
+    });
+    const otherRelease = published('1.1.0', {
+      opcodes: ['x'],
+      extensionId: 'other',
+      runtime: {dependencies: [id], capabilities: []},
+    });
+    const options = {
+      resolve: async (reference: string) =>
+        reference.startsWith(packageName) ? sampleRelease : otherRelease,
+    };
+    const requests = {[id]: {version: '1.1.0', format: 'embedded-data'}} as const;
+    const missing = await planProjectExtensionUpdate(archive, project, requests, options);
+    expect(missing.steps[0]!.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'DEPENDENCY_MISSING',
+        severity: 'error',
+        message: expect.stringContaining('other'),
+      }),
+    );
+    await expect(applyProjectExtensionUpdate(archive, project, missing)).rejects.toMatchObject({
+      code: 'PLAN_BLOCKED',
+    });
+
+    const cycle = await planProjectExtensionUpdate(
+      archive,
+      project,
+      {
+        ...requests,
+        other: {reference: '@outside-editor/other@1.1.0'},
+      },
+      options,
+    );
+    expect(cycle.steps.flatMap(({diagnostics}) => diagnostics)).toContainEqual(
+      expect.objectContaining({code: 'DEPENDENCY_CYCLE', severity: 'error'}),
+    );
+    await expect(applyProjectExtensionUpdate(archive, project, cycle)).rejects.toMatchObject({
+      code: 'PLAN_BLOCKED',
+    });
+    expect({archive, project}).toEqual(before);
+  });
+
+  it('updates runtime on an explicit same-byte v2 version and preserves it on form-only conversion', async () => {
+    const {archive, project} = lockedProject();
+    project.turboWarpPlus.extensions[0]!.capabilities = ['network'];
+    const options = {
+      ...ports(),
+      resolve: async () =>
+        published('1.0.1', {
+          bundle: bundleOf('1.0.0'),
+          runtime: {dependencies: [], capabilities: []},
+        }),
+    };
+    const formOnly = await planProjectExtensionUpdate(
+      archive,
+      project,
+      {[id]: {format: 'embedded-data'}},
+      options,
+    );
+    const embedded = await applyProjectExtensionUpdate(archive, project, formOnly, options);
+    expect((await listProjectExtensions(embedded.archive, embedded.project))[0]).toMatchObject({
+      capabilities: ['network'],
+    });
+
+    const plan = await planProjectExtensionUpdate(
+      archive,
+      project,
+      {[id]: {version: '1.0.1'}},
+      options,
+    );
+    expect(plan.blocked).toBe(false);
+    expect(plan.steps[0]).toMatchObject({
+      change: 'source',
+      to: {capabilities: [], sha256: hex(bundleOf('1.0.0'))},
+    });
+    const result = await applyProjectExtensionUpdate(archive, project, plan, options);
+    expect((await listProjectExtensions(result.archive, result.project))[0]).toMatchObject({
+      version: '1.0.1',
+      capabilities: [],
+    });
+  });
+
+  it('warns about a v1 update and blocks a batch if it would lose verified runtime requirements', async () => {
+    const {archive, project} = lockedProject();
+    const requests = {
+      [id]: {version: '1.1.0', format: 'embedded-data'},
+      other: {format: 'embedded-file'},
+    } as const;
+    const allowed = await planProjectExtensionUpdate(archive, project, requests, ports());
+    expect(allowed.steps[0]!.diagnostics).toContainEqual(
+      expect.objectContaining({code: 'RUNTIME_CONTRACT_UNVERIFIED', severity: 'warning'}),
+    );
+    project.turboWarpPlus.extensions[0]!.capabilities = ['network'];
+    const before = structuredClone({archive, project});
+    const blocked = await planProjectExtensionUpdate(archive, project, requests, ports());
+    expect(blocked.steps[0]!.diagnostics).toContainEqual(
+      expect.objectContaining({code: 'RUNTIME_CONTRACT_UNVERIFIED', severity: 'error'}),
+    );
+    expect(blocked.steps[1]!.blocked).toBe(false);
+    await expect(applyProjectExtensionUpdate(archive, project, blocked)).rejects.toMatchObject({
+      code: 'PLAN_BLOCKED',
+    });
+    expect({archive, project}).toEqual(before);
   });
 });

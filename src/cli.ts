@@ -342,11 +342,12 @@ Project extension updates:
   resolves latest (the current stable release) or an exact version from the recorded source
   or from --reference (npm-package@version|tag, a GitHub Release tag URL or repository URL).
   A form change keeps the same bytes and SHA-256. Each candidate's ID, API, the blocks the
-  project uses, its execution mode and the address a reference form records are checked
-  first; any error blocks the whole update and nothing is written. --dry-run shows the plan.
-  The --allow-* options turn the matching errors into warnings; requesting a wider execution
-  mode is not permission, which the host still asks for. The input is preserved; output must
-  use a different path. Use --json for machine-readable plans and diagnostics.
+  project uses, the declared runtime requirements and the reference address are checked first.
+  A missing or cyclic dependency blocks the whole update. An older publication without a
+  runtime declaration blocks a code update when the project records dependencies or capabilities.
+  --allow-execution-change lets you request unsandboxed execution or additional capabilities.
+  The host still decides execution permission. Use --dry-run to inspect a plan and --json for
+  machine-readable diagnostics. The input is preserved and output must use a different path.
 
 Kamishibai SB3 replacement:
   extensions replace-sb3 replaces the runtime bundle and Block Script in INPUT.sb3.

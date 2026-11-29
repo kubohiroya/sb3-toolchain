@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
+import type {ExtensionRuntimeDeclaration} from '@kubohiroya/turbowarp-extension-manifest/distribution';
 import {describe, expect, it, vi} from 'vitest';
 import {resolvePublishedExtension} from '../src/web-distribution';
 import {
@@ -58,16 +59,26 @@ function npmFixture(
   changeIntegrity = false,
   expected = bundle,
   resolvedVersion = version,
+  runtime?: {
+    packageDeclaration?: ExtensionRuntimeDeclaration;
+    descriptorDeclaration?: ExtensionRuntimeDeclaration;
+  },
 ) {
   const archive = npmArchive({
     'package.json': JSON.stringify({
       name: packageName,
       version: resolvedVersion,
       license: 'MIT',
-      turbowarpExtension: {resourceDeclaration: resources},
+      turbowarpExtension: {
+        resourceDeclaration: resources,
+        runtime: runtime?.packageDeclaration,
+      },
     }),
     'dist/extension-package.json': JSON.stringify({
       ...distribution,
+      ...(runtime?.descriptorDeclaration
+        ? {formatVersion: 2, runtime: runtime.descriptorDeclaration}
+        : {}),
       version: resolvedVersion,
       bundle: artifact(filename, expected),
     }),
@@ -161,6 +172,35 @@ function releaseFixture(
 }
 
 describe('published extension resolution', () => {
+  it('cross-checks v2 runtime declarations against canonical npm metadata', async () => {
+    const runtime = {dependencies: ['companion'], capabilities: ['network']};
+    const matches = npmFixture(bundle, false, bundle, version, {
+      packageDeclaration: runtime,
+      descriptorDeclaration: runtime,
+    });
+    await expect(
+      resolvePublishedExtension(packageName + '@' + version, matches),
+    ).resolves.toMatchObject({
+      distribution: {formatVersion: 2, runtime},
+    });
+    const changes = npmFixture(bundle, false, bundle, version, {
+      packageDeclaration: runtime,
+      descriptorDeclaration: {...runtime, capabilities: []},
+    });
+    await expect(
+      resolvePublishedExtension(packageName + '@' + version, changes),
+    ).rejects.toMatchObject({
+      code: 'NPM_METADATA',
+      cause: expect.objectContaining({code: 'PACKAGE_MISMATCH'}),
+    });
+    const stripped = npmFixture(bundle, false, bundle, version, {packageDeclaration: runtime});
+    await expect(
+      resolvePublishedExtension(packageName + '@' + version, stripped),
+    ).rejects.toMatchObject({
+      code: 'NPM_METADATA',
+    });
+  });
+
   it('returns the same checked bytes for the npm archive and the Release assets', async () => {
     const [npm, github] = await Promise.all([
       resolvePublishedExtension(packageName + '@' + version, npmFixture()),
