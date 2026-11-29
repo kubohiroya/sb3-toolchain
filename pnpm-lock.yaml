@@ -12,8 +12,8 @@ importers:
         specifier: 0.9.1
         version: 0.9.1
       '@kubohiroya/turbowarp-plus-editor-test':
-        specifier: 0.6.1
-        version: 0.6.1
+        specifier: 0.6.2
+        version: 0.6.2
       '@kubohiroya/turbowarp-sb3-save-format':
         specifier: 0.8.1
         version: 0.8.1
@@ -160,8 +160,8 @@ packages:
     resolution: {integrity: sha512-/RfNPvFGFskDPTIo1rzNCdfkNVp7XdyIPG0TGqRR09CHm5eonJPfDanDvNFQcsUIuPfnlUyVaYJXDUiqzpgHDA==}
     engines: {node: '>=24'}
 
-  '@kubohiroya/turbowarp-plus-editor-test@0.6.1':
-    resolution: {integrity: sha512-4P3j2CxFPyu1woQ7+fzsyOlW/KyUOdZNTFF6eYXpky7KQpoqSFRQDceUWwbHnfHg9biyUJJPcZCC3rrYRXZcwQ==}
+  '@kubohiroya/turbowarp-plus-editor-test@0.6.2':
+    resolution: {integrity: sha512-r2zxvroaMF+Pr/kLcn2XUWssoZ9I+fg1kjzOQTAtmnmMxuxqdWit/vrKP+g5ZXxsPBzMqHHMkoTptaG/S4prnQ==}
 
   '@kubohiroya/turbowarp-sb3-save-format@0.8.1':
     resolution: {integrity: sha512-SfnIJ1+j//M9DAhCWTHdBsQuPrlW34X4ORxJ+NcHH1N5acK/dUlNIyFzNWzE9WlsJrE5x86UrLpgdFlaqEnUNA==}
@@ -1371,7 +1371,7 @@ snapshots:
 
   '@kubohiroya/turbowarp-extension-manifest@0.9.1': {}
 
-  '@kubohiroya/turbowarp-plus-editor-test@0.6.1': {}
+  '@kubohiroya/turbowarp-plus-editor-test@0.6.2': {}
 
   '@kubohiroya/turbowarp-sb3-save-format@0.8.1':
     dependencies:
