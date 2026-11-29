@@ -51,6 +51,8 @@ GitHub の ref は commit に固定してから Git tree を読む。各 blob �
 
 `runStandardExtensionBuild` は環境変数を限定した専用子プロセスで動作する。入力・出力上限、JS heap 上限、最大 120 秒の deadline、AbortSignal に対応し、失敗時はプロセス終了と作業用ディレクトリの削除を待ってから reject する。出力はメモリ／pipe 上にあり、完成候補を部分返却しない。`buildStandardExtension` は同じ固定 recipe の低水準 API で、詳細な compiler 診断を呼び出し側へ返す。低水準 API の signal は協調的な中断であり、強制停止には子プロセス API を使う。
 
+`buildStandardExtension(snapshot, {typeCheck: true})` は、Rolldown のビルド検査後にホストの TypeScript 5.9.3 で型を確認する。型検査はスナップショット内の相対 import と宣言ファイル、およびホストが固定した ES2022／DOM の型定義を使う。型エラーの場合は成果物を返さず、`TYPE_ERROR` とスナップショット内の相対ファイル・行・列を最大16件返す。成功時の成果物と receipt は従来のビルドと一致する。取得・実行許可の契約とは独立したホストオプションであり、切り戻しでは `typeCheck` を指定せずに呼び出せる。
+
 **子プロセス・環境変数制限・Node heap 制限は OS 隔離ではない。** compiler の脆弱性や native memory 消費への境界、ホーム・token・作品フォルダ・Desktop profile の保護は Desktop の検証済み OS sandbox が必要。Node Permissions、worker、utility process をその代わりに扱わない。任意 recipe／plugin／lifecycle を実行する backend は提供しない。各対応 OS の隔離と native resource 制限の受け入れ検証はこの変更だけでは完了しない。
 
 ## 保存と互換性
