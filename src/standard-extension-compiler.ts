@@ -12,7 +12,7 @@ import {
 import {API_MANIFEST} from '@kubohiroya/turbowarp-extension-manifest/distribution';
 import {readPackageResourceDeclaration} from '@kubohiroya/turbowarp-extension-manifest/resources';
 import type {Plugin} from 'rolldown';
-import {checkStandardExtensionTypes} from './standard-extension-typecheck';
+import {checkStandardExtensionTypes} from './standard-extension-typecheck.ts';
 
 const virtualRoot = '/__turbowarp_extension_source__';
 const unsupportedRequire = 'turbowarp:standard-build-commonjs';
