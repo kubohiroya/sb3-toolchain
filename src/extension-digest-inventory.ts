@@ -274,7 +274,9 @@ interface ReadArchiveResult {
   project: UnknownRecord;
 }
 
-function parseArchive(contents: Uint8Array): ReadArchiveResult {
+/** Parse inspected SB3 bytes under the same limits as file inputs. */
+export function parseBoundedSb3Archive(contents: Uint8Array): ReadArchiveResult {
+  assert(contents.byteLength <= archiveSizeLimit, 'SB3 exceeds the 64 MiB limit.');
   const names = new Set<string>();
   let expandedSize = 0;
   const entries = unzipSync(contents, {
@@ -335,7 +337,7 @@ export function inspectSb3ExtensionDigests(
   inputPath: string,
   contents: Uint8Array,
 ): Sb3ExtensionDigests {
-  const archive = parseArchive(contents);
+  const archive = parseBoundedSb3Archive(contents);
   const manifest = readProjectManifest(archive.project);
   if (!manifest) {
     return {inputPath, uri: null, manifestPresent: false, extensions: []};
