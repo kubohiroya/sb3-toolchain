@@ -13,6 +13,8 @@ SOURCE_DIR/
 ├── embedded-extensions.json
 ├── .tw-plus/
 │   └── workspace.json        （任意）
+├── actor-states/             （任意）
+│   └── <名前>.yml
 ├── assets/
 │   └── <assetId>.<dataFormat>
 └── extensions/
@@ -20,6 +22,8 @@ SOURCE_DIR/
 ```
 
 `.tw-plus/workspace.json` は、TurboWarp Plus Editor が作品と一緒に保存する画面状態である。タブの配置や、スプライトごとにパレットに出すブロックグループなどが入る。SB3 では ZIP のエントリ `tw-plus/workspace.json` で、Scratch と TurboWarp はこれを無視する。import はこのエントリをバイト列のままこのファイルに写し、`archiveEntries` にも記録する。build は同じ位置に戻す。エディターは作品フォルダを保存するときにこのファイルを自分で書く。`archiveEntries` に載っていないこのファイルは、SB3 の最後のエントリになる。toolchain は JSON であることだけを確かめ、ファイルのない作品フォルダはこのエントリなしで build する。
+
+`actor-states/` は、TurboWarp Plus Editor のアクターの状態の文書（`@kubohiroya/turbowarp-plus-editor-actor-state`）を、1文書1ファイルの YAML で置く。SB3 では、作品の `extensionStorage.twplusactorstate.files` に、このフォルダのパスをキーにした文字列として入る。import はそれぞれをファイルに書き、`project.source.json` には `"files": "directory:actor-states"` を残す。build はこのフォルダのファイルをすべてパスの順に読み、同じ場所へ戻す。フォルダが文書の一覧なので、ファイルを足せば、それも文書になる。ファイル名は `.yml` の前が100文字以内で、点や空白で始まらず、空白で終わらず、区切り文字や制御文字を含まない。サブフォルダは置けず、ファイルは UTF-8 のテキストとする。参照がないのに `actor-states/` にファイルがあるときは、エラーにする。保存領域に文書でないものが入っている作品は、そのまま残し、ファイルを書かない。
 
 `sb3-source.json`は、形式のバージョン、各構成要素へのパス、元のSB3におけるZIPエントリ順を記録します。
 

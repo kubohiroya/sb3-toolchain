@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import {extractActorStates} from './actor-states';
 import {strFromU8, strToU8, unzipSync} from 'fflate';
 
 import {validateArchiveEntryName} from './archive';
@@ -275,6 +276,8 @@ export function formatSourceFiles({
   const files = new Map<string, Uint8Array>();
   for (const [name, bytes] of assets) files.set(`assets/${name}`, bytes);
   for (const [name, bytes] of extensionFiles) files.set(name, bytes);
+  // Before project.source.json is written: the documents become files, and the project refers to them.
+  for (const [name, bytes] of extractActorStates(project)) files.set(name, bytes);
 
   const documents = {
     'project.source.json': project,
