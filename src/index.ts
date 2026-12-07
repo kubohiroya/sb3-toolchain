@@ -17,6 +17,15 @@ export type {
   ProjectTarget,
   Sb3SourceManifest,
 } from './types';
+export {
+  actorStateDirectory,
+  actorStateExtensionId,
+  actorStateReference,
+  extractActorStates,
+  hasActorStateReference,
+  isActorStatePath,
+  resolveActorStates,
+} from './actor-states';
 export {assert} from './assert';
 export {
   lockPublishedExtension,

@@ -14,6 +14,8 @@ SOURCE_DIR/
 ├── embedded-extensions.json
 ├── .tw-plus/
 │   └── workspace.json        (optional)
+├── actor-states/             (optional)
+│   └── <name>.yml
 ├── assets/
 │   └── <assetId>.<dataFormat>
 └── extensions/
@@ -26,6 +28,16 @@ the block groups each sprite shows in the palette, and so on. An SB3 carries it 
 byte and lists it in `archiveEntries`; build puts the file back in the same place. The Editor writes the file
 itself when it saves a project folder; such a file, not listed in `archiveEntries`, becomes the last entry of
 the SB3. The toolchain only checks that it is JSON, and a folder without it builds without the entry.
+
+`actor-states/` holds the actor state documents of TurboWarp Plus Editor
+(`@kubohiroya/turbowarp-plus-editor-actor-state`), one YAML file per document. An SB3 keeps them in the
+project, in `extensionStorage.twplusactorstate.files`, as texts keyed by these folder paths. Import writes each
+text to its file and leaves `"files": "directory:actor-states"` in `project.source.json`; build reads every
+file in the directory, sorted by path, back into that place. The directory is the list of documents, so a
+file added there is a document too. A file name is at most 100 characters before `.yml`, does not start with
+a dot or a space, does not end with a space, and has no separators or control characters; the directory has
+no subdirectories, and every file is UTF-8 text. Files in `actor-states/` without the reference are an error.
+A project whose storage holds something else is left as it is, with no files.
 
 `sb3-source.json` records the format version, paths to each component, and the ZIP entry order of the
 original SB3.

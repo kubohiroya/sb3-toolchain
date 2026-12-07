@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import {actorStateDirectory, resolveActorStates} from './actor-states';
 import {createHash} from 'node:crypto';
 import {lstat, readdir, readFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -51,6 +52,8 @@ export {
 export const fixedZipTimestamp = new Date(1980, 0, 1, 0, 0, 0, 0);
 
 export interface InspectedSb3Source {
+  /** The files under `actor-states/`, by folder path, when the project refers to that directory. */
+  actorStateContents: Map<string, Uint8Array>;
   assetContents: Map<string, Uint8Array>;
   assetReferenceCount: number;
   /** `block-palette.json` in source format 2, otherwise null. */
@@ -209,6 +212,16 @@ async function inspectSb3Source(
           ),
         );
   resolveBlockPaletteReferences(project, blockPalette);
+  // The actor state documents are the files in `actor-states/`; check them now, and put them back at build.
+  const actorStateContents = new Map<string, Uint8Array>();
+  const actorStateRoot = path.join(resolvedSourceDirectory, actorStateDirectory);
+  for (const name of await listRegularFiles(actorStateRoot, 'Actor states directory')) {
+    actorStateContents.set(
+      `${actorStateDirectory}/${name}`,
+      await readFile(path.join(actorStateRoot, name)),
+    );
+  }
+  resolveActorStates(structuredClone(project), actorStateContents);
   const extensionManifest = await readJson(
     path.join(resolvedSourceDirectory, sourceManifest.embeddedExtensions),
     'Embedded extension manifest',
@@ -280,6 +293,7 @@ async function inspectSb3Source(
   );
 
   return {
+    actorStateContents,
     assetContents,
     assetReferenceCount: references.length,
     blockPalette,
@@ -390,6 +404,7 @@ export async function createDeterministicSb3(
     };
   }
   applyBlockPaletteComments(project, source.blockPalette);
+  resolveActorStates(project, source.actorStateContents);
   const extensionUrls: Record<string, unknown> = project.extensionURLs ?? {};
   for (const extension of bundled.extensions) {
     const contents = bundled.extensionContents.get(extension.id);

@@ -4,6 +4,7 @@ import {md5} from '@noble/hashes/legacy.js';
 import {bytesToHex} from '@noble/hashes/utils.js';
 import {strFromU8} from 'fflate';
 
+import {actorStateDirectory, resolveActorStates} from './actor-states';
 import {validateArchiveEntryName} from './archive';
 import {assert, errorMessage} from './assert';
 import {resolveBlockPaletteReferences, validateBlockPaletteDocument} from './block-palette';
@@ -24,6 +25,15 @@ import type {ProjectJson} from './types';
 export {Sb3SourceError} from './expand-archive';
 export type {Sb3SourceErrorCode} from './expand-archive';
 export {packageVersion} from './constants';
+export {
+  actorStateDirectory,
+  actorStateExtensionId,
+  actorStateReference,
+  extractActorStates,
+  hasActorStateReference,
+  isActorStatePath,
+  resolveActorStates,
+} from './actor-states';
 export {
   applyBlockPaletteComments,
   blockPaletteCommentMarker,
@@ -183,6 +193,16 @@ export function validateSourceFiles(files: ReadonlyMap<string, Uint8Array>): voi
       throw new Sb3SourceError('invalid-block-palette', errorMessage(cause), {cause});
     }
 
+    const actorStateFiles = new Map<string, Uint8Array>();
+    for (const [name, bytes] of files) {
+      if (name.startsWith(`${actorStateDirectory}/`)) actorStateFiles.set(name, bytes);
+    }
+    try {
+      resolveActorStates(structuredClone(project), actorStateFiles);
+    } catch (cause) {
+      throw new Sb3SourceError('invalid-source', errorMessage(cause), {cause});
+    }
+
     const extensionFiles: string[] = [];
     const expected = new Set([
       'sb3-source.json',
@@ -198,6 +218,7 @@ export function validateSourceFiles(files: ReadonlyMap<string, Uint8Array>): voi
       } catch (cause) {
         throw new Sb3SourceError('unsafe-path', errorMessage(cause), {cause});
       }
+      if (actorStateFiles.has(name)) continue;
       if (name.startsWith('extensions/')) {
         extensionFiles.push(name.slice('extensions/'.length));
       } else {
