@@ -9,17 +9,17 @@ importers:
   .:
     dependencies:
       '@kubohiroya/turbowarp-extension-loader':
-        specifier: 0.18.2
-        version: 0.18.2
+        specifier: ^0.19.2
+        version: 0.19.2
       '@kubohiroya/turbowarp-extension-manifest':
-        specifier: 0.10.0
-        version: 0.10.0
+        specifier: ^0.10.2
+        version: 0.10.2
       '@kubohiroya/turbowarp-plus-editor-test':
-        specifier: 0.6.2
-        version: 0.6.2
+        specifier: ^0.6.4
+        version: 0.6.4
       '@kubohiroya/turbowarp-sb3-save-format':
-        specifier: 0.8.2
-        version: 0.8.2
+        specifier: ^0.8.6
+        version: 0.8.6
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
@@ -155,20 +155,24 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kubohiroya/turbowarp-extension-loader@0.18.2':
-    resolution: {integrity: sha512-I+DgKc1Uj9IDXSXoZKQAbzxmYMZ7p0CuSIfmQV+MH0uFm1SV3ooZpE4v4e5ehAEdB7EiHwKPeI065qxMwRUL4g==}
+  '@kubohiroya/turbowarp-extension-loader@0.19.0':
+    resolution: {integrity: sha512-pmbj47k920GXdY1HJ+Flyl86IrS1x0Qo5lg0A/h98pAI+asVBpQlC2KuoSm5mM0sc/vqpoB0U2vnzDivxCmUeQ==}
     engines: {node: '>=26'}
 
-  '@kubohiroya/turbowarp-extension-manifest@0.10.0':
-    resolution: {integrity: sha512-wVfguUWhAeMu3mDQCURSHGILdq6YN9CnkCISokbUV26c13FP0Y/Q30sMPs/ktrndIXIpVWlJu+KG9RzB7ydGPA==}
-    engines: {node: '>=24'}
+  '@kubohiroya/turbowarp-extension-loader@0.19.2':
+    resolution: {integrity: sha512-SaoeVctcDGupCs73X46Q/vhZLVCMNt+GztX2JYMwr7XSaV17/RuTu+FwCFynBWWtibF8OggGuHzfY74zWUojnw==}
+    engines: {node: ^22.18.0 || >=24}
 
-  '@kubohiroya/turbowarp-plus-editor-test@0.6.2':
-    resolution: {integrity: sha512-r2zxvroaMF+Pr/kLcn2XUWssoZ9I+fg1kjzOQTAtmnmMxuxqdWit/vrKP+g5ZXxsPBzMqHHMkoTptaG/S4prnQ==}
+  '@kubohiroya/turbowarp-extension-manifest@0.10.2':
+    resolution: {integrity: sha512-EnCeCZOUzMxSZQcWH1JTgDcvehRy5VtQ/GZYQfTZuSbMorwStfcb+26dMPUQSzSnWsSIAsOECUMZARAxFrQ+hg==}
+    engines: {node: ^22.18.0 || >=24}
 
-  '@kubohiroya/turbowarp-sb3-save-format@0.8.2':
-    resolution: {integrity: sha512-KypO4Dr2ikHwktGjhBENN+kiGi9n0rzJM5ziSyVLxAx/pEQq/It9Yp0lfzzUPGAliX5VPoniP0SfYy9kf1GplA==}
-    engines: {node: '>=24'}
+  '@kubohiroya/turbowarp-plus-editor-test@0.6.4':
+    resolution: {integrity: sha512-i6rkgbIcYG1s0sktgPoD7fBZHZivQcSvG0+p13hmrqsnC+qNAkSo/0gnBvknBymboHZRJRTP4YpygOPq4ngEHw==}
+
+  '@kubohiroya/turbowarp-sb3-save-format@0.8.6':
+    resolution: {integrity: sha512-K4cecvjcTS9wtEK/lfxw2oo95JIro63TPEox8pkaC2cNCuZOwCTyTEiXMA3wiQfoJ0hDGZAR0OMbYkV5cvwrPw==}
+    engines: {node: ^22.18.0 || >=24}
     peerDependencies:
       react: ^16.14.0 || ^17 || ^18 || ^19
     peerDependenciesMeta:
@@ -1370,15 +1374,17 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kubohiroya/turbowarp-extension-loader@0.18.2': {}
+  '@kubohiroya/turbowarp-extension-loader@0.19.0': {}
 
-  '@kubohiroya/turbowarp-extension-manifest@0.10.0': {}
+  '@kubohiroya/turbowarp-extension-loader@0.19.2': {}
 
-  '@kubohiroya/turbowarp-plus-editor-test@0.6.2': {}
+  '@kubohiroya/turbowarp-extension-manifest@0.10.2': {}
 
-  '@kubohiroya/turbowarp-sb3-save-format@0.8.2':
+  '@kubohiroya/turbowarp-plus-editor-test@0.6.4': {}
+
+  '@kubohiroya/turbowarp-sb3-save-format@0.8.6':
     dependencies:
-      '@kubohiroya/turbowarp-extension-loader': 0.18.2
+      '@kubohiroya/turbowarp-extension-loader': 0.19.0
       '@turbowarp/jszip': 3.12.0
 
   '@noble/hashes@2.4.0': {}
