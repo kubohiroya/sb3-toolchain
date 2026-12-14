@@ -67,6 +67,36 @@ against. Nothing is fetched, and no browser storage is read.
 sb3-toolchain extensions digests one.sb3 two.sb3
 ```
 
+### List and update the extensions of an SB3 from the CLI
+
+`extensions list-sb3` shows every extension an SB3 uses with its form, SHA-256, version and
+source. `extensions update-sb3` changes the version and/or the stored form of the extensions you
+name, and writes a separate SB3. It is the command-line side of the
+[project-extensions API](#change-the-version-and-stored-form-of-a-projects-extensions).
+
+```bash
+sb3-toolchain extensions list-sb3 project.sb3 --json
+sb3-toolchain extensions update-sb3 project.sb3 --dry-run --version myextension=latest
+sb3-toolchain extensions update-sb3 project.sb3 --output updated.sb3 \
+  --format myextension=remote-cacheable --url myextension=https://example.test/ext.js
+```
+
+| Option                                                                   | Meaning                                                                                                                                                   |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--output OUTPUT.sb3` / `--dry-run`                                      | Give exactly one: write the result to a different file, or only print the plan                                                                            |
+| `--version ID=latest\|X.Y.Z`                                             | Move the extension to the current stable release or an exact version, from its recorded source or from `--reference`                                      |
+| `--format ID=FORMAT`                                                     | Change the stored form: `remote-non-cacheable`, `remote-cacheable`, `embedded-file` or `embedded-data`. The bytes and SHA-256 stay the same               |
+| `--reference ID=REFERENCE`                                               | Name the source: `npm-package@version\|tag`, a GitHub Release tag URL or a repository URL                                                                 |
+| `--url ID=URL`                                                           | The address to record for a reference form                                                                                                                |
+| `--allow-prerelease`, `--allow-breaking-api`, `--allow-execution-change` | Opt in to what would otherwise block the plan: a prerelease, a reported breaking API change, or a request for unsandboxed execution or added capabilities |
+| `--json`                                                                 | Machine-readable plan and diagnostics                                                                                                                     |
+| `--yes`                                                                  | Replace an existing output file without asking                                                                                                            |
+
+Each option that takes `ID=VALUE` may be repeated for different extensions, and at least one of
+`--version`, `--format`, `--reference` or `--url` is required. The input file is never modified.
+`sb3-toolchain --help` prints every command and option, and `sb3-toolchain --version` (or `-v`)
+prints the version.
+
 See [`docs/workflows.md`](docs/workflows.md) for the recommended source-of-truth, re-import,
 replacement protection, extension update, and CI workflows for a project repository.
 
@@ -228,6 +258,57 @@ if (!plan.blocked) {
   its lock and records the exact version, address and SHA-256.
 - Applying refuses a blocked plan, a plan for input that changed since, and a plan not made in this
   process. Nothing changes the input, and one failing extension applies none.
+
+### Release snapshots
+
+A release snapshot records, for one built SB3, the SHA-256 and size of the archive, an identity hash
+of its source files, and where it was published. It lets a release check later that the same source
+still builds the same bytes. The state moves `candidate` → `frozen` → `published`.
+
+```js
+import {
+  createSb3ReleaseSnapshot,
+  freezeSb3ReleaseSnapshot,
+  recordPublishedSb3ReleaseSnapshot,
+  verifySb3ReleaseSnapshot,
+  writeSb3ReleaseCandidate,
+} from '@kubohiroya/sb3-toolchain';
+
+const sourceFiles = new Map([['project.source.json', await readFile('app/project.source.json')]]);
+const {archive, metadata} = await createSb3ReleaseSnapshot({
+  artifact: {filename: 'project.sb3'},
+  createSb3: () => createDeterministicSb3('app'),
+  sourceFiles,
+});
+await writeSb3ReleaseCandidate({
+  artifactPath: 'dist/project.sb3',
+  archive,
+  metadata,
+  metadataPath: 'dist/project.release.json',
+});
+await verifySb3ReleaseSnapshot({
+  metadata,
+  sourceFiles,
+  createSb3: () => createDeterministicSb3('app'),
+});
+const frozen = freezeSb3ReleaseSnapshot(metadata);
+const published = await recordPublishedSb3ReleaseSnapshot(
+  frozen,
+  {release: 'https://example.test/project.sb3'},
+  {fetchPublishedArtifact: async () => archive},
+);
+```
+
+- `computeReleaseSourceIdentity(sourceFiles)` returns `sha256:<hex>` over the sorted relative paths
+  and contents of a `Map` of source files. Paths must be safe relative paths.
+- `verifySb3ReleaseSnapshot` of a `candidate` or `frozen` snapshot refuses changed source, an SB3
+  that is not byte-for-byte reproducible (it builds twice and compares) and a stale SHA-256 or size.
+  For a `published` snapshot it needs `fetchPublishedArtifact` and checks the fetched bytes instead.
+- `freezeSb3ReleaseSnapshot` accepts only a `candidate`. `recordPublishedSb3ReleaseSnapshot`
+  accepts only a `frozen` snapshot, takes HTTPS `urls`, and verifies the published artifact when
+  `fetchPublishedArtifact` is given.
+- `readSb3ReleaseSnapshotMetadata(path)` reads a metadata file, and
+  `assertSb3ReleaseSnapshotMetadata(value)` validates one (HTTPS-only URLs, SHA-256 format).
 
 ### Create a project folder in a browser
 

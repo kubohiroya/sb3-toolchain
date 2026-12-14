@@ -63,6 +63,34 @@ sb3-toolchain extensions replace-sb3 input.sb3 --output updated.sb3
 sb3-toolchain extensions digests one.sb3 two.sb3
 ```
 
+### CLI で作品の拡張を一覧し、更新する
+
+`extensions list-sb3` は、SB3 が使う拡張を、保存形式・SHA-256・版・提供元とともに一覧します。
+`extensions update-sb3` は、指定した拡張の版や保存形式を変え、別の SB3 に書き出します。
+[project-extensions API](#作品の拡張の版と保存形式を変える)のコマンドライン版です。
+
+```bash
+sb3-toolchain extensions list-sb3 project.sb3 --json
+sb3-toolchain extensions update-sb3 project.sb3 --dry-run --version myextension=latest
+sb3-toolchain extensions update-sb3 project.sb3 --output updated.sb3 \
+  --format myextension=remote-cacheable --url myextension=https://example.test/ext.js
+```
+
+| オプション                                                               | 意味                                                                                                                                |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `--output OUTPUT.sb3` / `--dry-run`                                      | どちらか一方だけ指定する。別のファイルに書き出すか、計画を表示するだけにする                                                        |
+| `--version ID=latest\|X.Y.Z`                                             | 記録された提供元、または `--reference` から、現在の安定版または正確な版へ移す                                                       |
+| `--format ID=FORMAT`                                                     | 保存形式を `remote-non-cacheable`・`remote-cacheable`・`embedded-file`・`embedded-data` のどれかに変える。バイト列と SHA-256 は同じ |
+| `--reference ID=REFERENCE`                                               | 提供元を指定する。`npm-package@version\|tag`、GitHub Release のタグ URL、リポジトリ URL                                             |
+| `--url ID=URL`                                                           | 参照形式で記録するアドレス                                                                                                          |
+| `--allow-prerelease`・`--allow-breaking-api`・`--allow-execution-change` | 計画を止める事項を明示的に許す。先行リリース、報告された API の破壊的変更、unsandboxed 実行や追加の権限の要求                       |
+| `--json`                                                                 | 機械可読の計画と診断                                                                                                                |
+| `--yes`                                                                  | 既存の出力ファイルを確認なしで置き換える                                                                                            |
+
+`ID=VALUE` を取るオプションは拡張ごとに繰り返せます。`--version`・`--format`・`--reference`・`--url` の
+いずれか1つは必須です。入力ファイルは変更しません。`sb3-toolchain --help` ですべてのコマンドとオプション、
+`sb3-toolchain --version`（`-v`）で版を表示します。
+
 プロジェクトリポジトリに推奨する信頼できる唯一の情報源、再import、置換保護、機能拡張更新、CIの
 ワークフローについては、[`docs/ja/workflows.md`](docs/ja/workflows.md)を参照してください。
 
@@ -204,6 +232,56 @@ if (!plan.blocked) {
 - 能力の追加やサンドボックス外の実行を要求するには、`allowExecutionChange`（CLI では `--allow-execution-change`）を指定します。実行許可はホストが別途確認します。旧版の記述子から依存先と実行能力を確認できない場合は警告し、作品にその情報が記録済みならコードの更新を止めます。
 - 形式だけの変更は `@kubohiroya/turbowarp-sb3-save-format/extension-format` を使い、同じバイト列と SHA-256 を保ちます。版の変更はコードと lock を置き換え、具体的な版・URL・SHA-256 を記録します。
 - 止められた計画、計画後に変わった入力への計画、このプロセスで作っていない計画は適用しません。入力は変更せず、1つの拡張が失敗すれば何も適用しません。
+
+### リリーススナップショット
+
+リリーススナップショットは、ビルドした1つの SB3 について、アーカイブの SHA-256 とサイズ、ソースファイルの
+同一性ハッシュ、公開先を記録します。あとで、同じソースが同じバイト列をビルドできることを確かめられます。
+状態は `candidate` → `frozen` → `published` と進みます。
+
+```js
+import {
+  createSb3ReleaseSnapshot,
+  freezeSb3ReleaseSnapshot,
+  recordPublishedSb3ReleaseSnapshot,
+  verifySb3ReleaseSnapshot,
+  writeSb3ReleaseCandidate,
+} from '@kubohiroya/sb3-toolchain';
+
+const sourceFiles = new Map([['project.source.json', await readFile('app/project.source.json')]]);
+const {archive, metadata} = await createSb3ReleaseSnapshot({
+  artifact: {filename: 'project.sb3'},
+  createSb3: () => createDeterministicSb3('app'),
+  sourceFiles,
+});
+await writeSb3ReleaseCandidate({
+  artifactPath: 'dist/project.sb3',
+  archive,
+  metadata,
+  metadataPath: 'dist/project.release.json',
+});
+await verifySb3ReleaseSnapshot({
+  metadata,
+  sourceFiles,
+  createSb3: () => createDeterministicSb3('app'),
+});
+const frozen = freezeSb3ReleaseSnapshot(metadata);
+const published = await recordPublishedSb3ReleaseSnapshot(
+  frozen,
+  {release: 'https://example.test/project.sb3'},
+  {fetchPublishedArtifact: async () => archive},
+);
+```
+
+- `computeReleaseSourceIdentity(sourceFiles)` は、ソースファイルの `Map` の相対パスと内容を並べ替えて
+  `sha256:<hex>` を返します。パスは安全な相対パスでなければなりません。
+- `candidate` または `frozen` のスナップショットに対する `verifySb3ReleaseSnapshot` は、ソースの変更、
+  バイト単位で再現できない SB3（2回ビルドして比べます）、古い SHA-256 やサイズを拒否します。
+  `published` では `fetchPublishedArtifact` が必要で、取得したバイト列を検証します。
+- `freezeSb3ReleaseSnapshot` は `candidate` だけ、`recordPublishedSb3ReleaseSnapshot` は `frozen` だけを
+  受け付けます。後者は HTTPS の `urls` を取り、`fetchPublishedArtifact` を渡すと公開された成果物も検証します。
+- `readSb3ReleaseSnapshotMetadata(path)` はメタデータファイルを読み、
+  `assertSb3ReleaseSnapshotMetadata(value)` は検証します（URL は HTTPS のみ、SHA-256 の形式）。
 
 ### ブラウザーで作品フォルダを作る
 
