@@ -33,7 +33,7 @@ expanded sources and rebuilding bit-for-bit identical SB3 files from the same in
 
 ## Requirements
 
-- Node.js 24 or later
+- Node.js 22.18.0 or later (24 or later recommended)
 - pnpm 11
 
 ## Installation

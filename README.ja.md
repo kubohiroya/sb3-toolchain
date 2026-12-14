@@ -30,7 +30,7 @@ Scratch 3およびTurboWarpの`.sb3`プロジェクトを、Gitで差分を確�
 
 ## 必要環境
 
-- Node.js 24以降
+- Node.js 22.18.0以降（推奨は24以降）
 - pnpm 11
 
 ## インストール
