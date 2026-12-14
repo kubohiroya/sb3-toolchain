@@ -93,13 +93,28 @@ jobs:
           name="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
           want="$(sha1sum "$NPM_ARCHIVE" | cut -d' ' -f1)"
+          # The registry's archive may be byte-different and still hold the same files: a first
+          # release published by hand is packed by another npm, which compresses differently.
+          # So compare the unpacked files, and accept a differing archive only when they match.
+          same_files_as_registry() {
+            local dir
+            dir="$(mktemp -d)"
+            mkdir "$dir/packed" "$dir/registry" "$dir/download"
+            tar -xzf "$NPM_ARCHIVE" -C "$dir/packed"
+            (cd "$dir/download" && npm pack "$name@$version" --prefer-online --silent > /dev/null)
+            tar -xzf "$dir"/download/*.tgz -C "$dir/registry"
+            diff -r "$dir/packed" "$dir/registry"
+          }
           have="$(npm view "$name@$version" dist.shasum --prefer-online 2> /dev/null || true)"
           if [ -n "$have" ]; then
-            if [ "$have" != "$want" ]; then
+            if [ "$have" = "$want" ]; then
+              echo "$name@$version is already published with this archive."
+            elif same_files_as_registry; then
+              echo "$name@$version is already published with the same files in a differently compressed archive."
+            else
               echo "::error::$name@$version is already published with different content."
               exit 1
             fi
-            echo "$name@$version is already published with this archive."
           else
             dist_tag="$(node -p "require('./package.json').publishConfig?.tag ?? ''")"
             if [ -z "$dist_tag" ]; then
@@ -113,8 +128,8 @@ jobs:
             [ -n "$have" ] && break
             sleep 10
           done
-          if [ "$have" != "$want" ]; then
-            echo "::error::The registry does not serve $name@$version with the packed archive."
+          if [ -z "$have" ] || { [ "$have" != "$want" ] && ! same_files_as_registry; }; then
+            echo "::error::The registry does not serve $name@$version with the packed files."
             exit 1
           fi
       - name: Point latest and next at this release
