@@ -491,3 +491,85 @@ export async function resolvePublishedExtension(
     }),
   });
 }
+
+/** One stable published version and the exact reference that resolves it. */
+export type PublishedExtensionVersion = Readonly<{version: string; reference: string}>;
+
+const PACKUMENT_BYTES = 8 * 1024 * 1024;
+const RELEASE_PAGES = 10;
+
+/**
+ * List the stable versions a reference's source publishes, each with the exact reference that
+ * resolves it: npm versions from the registry, or GitHub Releases that are neither drafts nor
+ * prereleases. A version in a reference is ignored; the package or repository is what is listed.
+ * Nothing here is verified as an extension: resolve the chosen reference to verify it.
+ */
+export async function listPublishedExtensionVersions(
+  reference: string,
+  {fetchImpl = globalThis.fetch, signal}: {fetchImpl?: typeof fetch; signal?: AbortSignal} = {},
+): Promise<readonly PublishedExtensionVersion[]> {
+  const selected = parseReference(reference);
+  const deadline = AbortSignal.timeout(45_000);
+  const operation = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const getJSON = async (url: string, limit: number, accept?: string): Promise<unknown> => {
+    let bytes: Uint8Array;
+    try {
+      const response = await fetchImpl(url, {
+        credentials: 'omit',
+        redirect: 'error',
+        signal: operation,
+        ...(accept ? {headers: {accept}} : {}),
+      });
+      if (!response.ok)
+        throw new DistributionError(
+          'HTTP_ERROR',
+          'Distribution request returned HTTP ' + response.status,
+        );
+      bytes = await readBounded(response.body, limit, operation);
+    } catch (cause) {
+      if (cause instanceof DistributionError) throw cause;
+      throw new DistributionError('FETCH_FAILED', 'Could not list the published versions', {
+        cause,
+      });
+    }
+    return json(bytes, limit);
+  };
+  const stable = (version: string) =>
+    version.length <= 128 && EXACT_VERSION.test(version) && !version.split('+')[0]!.includes('-');
+  const found: PublishedExtensionVersion[] = [];
+  if (selected.provider === 'npm') {
+    const {packageName} = selected;
+    const packument = object(
+      await getJSON(
+        REGISTRY + '/' + encodeURIComponent(packageName),
+        PACKUMENT_BYTES,
+        'application/vnd.npm.install-v1+json',
+      ),
+    );
+    if (packument.name !== packageName)
+      throw new DistributionError('NPM_METADATA', 'Unexpected npm package metadata');
+    for (const version of Object.keys(object(packument.versions)))
+      if (stable(version)) found.push({version, reference: packageName + '@' + version});
+  } else {
+    const {repository} = selected;
+    for (let page = 1; page <= RELEASE_PAGES; page += 1) {
+      const releases = await getJSON(
+        'https://api.github.com/repos/' + repository + '/releases?per_page=100&page=' + page,
+        METADATA_BYTES * 16,
+      );
+      if (!Array.isArray(releases))
+        throw new DistributionError('RELEASE_METADATA', 'Unexpected GitHub Releases metadata');
+      for (const release of releases.map(object)) {
+        const tag = release.tag_name;
+        if (release.draft !== false || release.prerelease !== false || !stableReleaseTag(tag))
+          continue;
+        found.push({
+          version: tag.replace(/^v/u, ''),
+          reference: 'https://github.com/' + repository + '/releases/tag/' + tag,
+        });
+      }
+      if (releases.length < 100) break;
+    }
+  }
+  return Object.freeze(found);
+}

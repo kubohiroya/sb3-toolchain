@@ -21,7 +21,7 @@
  * execution: a host asks its own trust provider about the code it is going to run.
  */
 
-import {gt, lt, satisfies, valid, validRange} from 'semver';
+import {gt, lt, rcompare, satisfies, valid} from 'semver';
 import {LoaderError, validateManifest} from '@kubohiroya/turbowarp-extension-loader';
 import {NPM_PACKAGE} from '@kubohiroya/turbowarp-extension-manifest/distribution';
 import {
@@ -49,9 +49,11 @@ import {
   type ExtensionApiCompatibilityChange,
 } from './extension-api-manifest';
 import {
+  listPublishedExtensionVersions,
   resolvePublishedExtension,
   type PublishedExtension,
   type PublishedExtensionSource,
+  type PublishedExtensionVersion,
 } from './web-distribution';
 
 export type ProjectArchive = Readonly<Record<string, Uint8Array>>;
@@ -79,9 +81,8 @@ export type ProjectExtensionDiagnosticCode =
   | 'PRERELEASE_NOT_REQUESTED'
   | 'DOWNGRADE'
   | 'INSTALLED_VERSION_UNKNOWN'
-  | 'INCOMPATIBLE_RELEASE'
-  | 'REPLACES_INVALID'
-  | 'NEWER_INSTALLED'
+  | 'NO_COMPATIBLE_RELEASE'
+  | 'NEWER_MAJOR_AVAILABLE'
   | 'API_UNVERIFIED'
   | 'API_CHANGED'
   | 'API_BREAKING'
@@ -329,13 +330,13 @@ export async function listProjectExtensions(
 /** What to do with one extension. Leaving `version` out keeps the current code. */
 export interface ProjectExtensionRequest {
   /**
-   * `latest` (the current stable release), `latest-compatible` (the current stable release, only
-   * if it declares that it replaces the installed version) or an exact version.
+   * `latest` (the current stable release), `latest-compatible` (the newest stable release within
+   * `^installed`, the installed version's caret range) or an exact version.
    *
-   * `latest-compatible` reads the candidate descriptor's `replaces` semver range; without one it
-   * accepts the same major as the installed version (`^installed`). The installed version comes
-   * from the project's Plus Manifest or lock, or from `suggestedReference.version` when this
-   * request passes that suggestion back as its `reference`. Without one the step is blocked.
+   * For `latest-compatible` the installed version comes from the project's Plus Manifest or lock,
+   * or from `suggestedReference.version` when this request passes that suggestion back as its
+   * `reference`. Without one the step is blocked. With no newer compatible release the code is
+   * kept, and a newer major is only reported: name it as an exact version to move to it.
    */
   readonly version?: string | undefined;
   /**
@@ -356,6 +357,16 @@ export interface ProjectExtensionRequest {
 
 export interface ProjectExtensionPlanOptions {
   readonly capabilities?: Sb3SaveCapabilities | undefined;
+  /**
+   * Lists the stable versions of a reference's package or repository, for `latest-compatible`.
+   * Defaults to `listPublishedExtensionVersions`.
+   */
+  readonly listVersions?:
+    | ((
+        reference: string,
+        options: {signal?: AbortSignal},
+      ) => Promise<readonly PublishedExtensionVersion[]>)
+    | undefined;
   /** Resolves a published reference. Defaults to `resolvePublishedExtension`. */
   readonly resolve?:
     | ((reference: string, options: {signal?: AbortSignal}) => Promise<PublishedExtension>)
@@ -558,26 +569,21 @@ function installedVersionOf(
 }
 
 /**
- * Whether a release may replace the installed version. A descriptor's optional `replaces` semver
- * range names the installed versions it replaces; without one, the release must be in the
- * installed version's caret range (`^installed`: the same major, or minor below 1.0.0).
- * `undefined` when `replaces` is present but not a valid range.
+ * The newest stable version within `^installed`, and the newest stable version outside it if that
+ * is newer still.
  */
-function replacesInstalled(
-  distribution: PublishedExtension['distribution'],
+function newestCompatible(
+  versions: readonly PublishedExtensionVersion[],
   installed: string,
-): {compatible: boolean; rule: string} | undefined {
-  const declared = (distribution as {readonly replaces?: unknown}).replaces;
-  if (declared === undefined)
-    return {
-      compatible: satisfies(distribution.version, `^${installed}`, {includePrerelease: true}),
-      rule: `it is outside ^${installed}`,
-    };
-  if (typeof declared !== 'string' || declared.length > 256 || !validRange(declared))
-    return undefined;
+): {compatible?: PublishedExtensionVersion; newer?: PublishedExtensionVersion} {
+  const stable = versions
+    .filter(({version}) => valid(version) === version && !isPrerelease(version))
+    .sort((a, b) => rcompare(a.version, b.version));
+  const compatible = stable.find(({version}) => satisfies(version, `^${installed}`));
+  const newest = stable[0];
   return {
-    compatible: satisfies(installed, declared, {includePrerelease: true}),
-    rule: `it replaces ${declared}`,
+    ...(compatible ? {compatible} : {}),
+    ...(newest && gt(newest.version, compatible?.version ?? installed) ? {newer: newest} : {}),
   };
 }
 
@@ -669,6 +675,8 @@ export async function planProjectExtensionUpdate(
   {
     resolve = (reference, options) => resolvePublishedExtension(reference, options),
     fetch: fetchBytes = globalThis.fetch,
+    listVersions = (reference, options) =>
+      listPublishedExtensionVersions(reference, {fetchImpl: fetchBytes, ...options}),
     verifyRemote = true,
     signal,
     timeoutMs = 30_000,
@@ -714,7 +722,56 @@ export async function planProjectExtensionUpdate(
       );
     } else if (wantsVersion) {
       reference = referenceFor(request, lock);
-      if (reference === undefined) {
+      if (reference !== undefined && installed !== undefined) {
+        // `latest-compatible`: list what the same source publishes and pick within ^installed.
+        const listed = reference;
+        reference = undefined;
+        try {
+          const {compatible, newer} = newestCompatible(
+            await listVersions(listed, signal ? {signal} : {}),
+            installed,
+          );
+          if (newer)
+            diagnostics.push(
+              diagnostic(
+                'NEWER_MAJOR_AVAILABLE',
+                'info',
+                `${newer.version} is outside ^${installed}; name it as an exact version to move to it.`,
+              ),
+            );
+          if (compatible) reference = compatible.reference;
+          else
+            diagnostics.push(
+              diagnostic(
+                'NO_COMPATIBLE_RELEASE',
+                'info',
+                `No stable release within ^${installed} is published; the code is kept.`,
+              ),
+            );
+        } catch (error) {
+          signal?.throwIfAborted();
+          diagnostics.push(
+            diagnostic(
+              'RESOLVE_FAILED',
+              'error',
+              `${listed}: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+        }
+        if (reference !== undefined)
+          try {
+            candidate = await resolve(reference, signal ? {signal} : {});
+          } catch (error) {
+            signal?.throwIfAborted();
+            diagnostics.push(
+              diagnostic(
+                'RESOLVE_FAILED',
+                'error',
+                `${reference}: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+            );
+          }
+      } else if (reference === undefined) {
         diagnostics.push(
           diagnostic(
             'SOURCE_UNKNOWN',
@@ -753,41 +810,26 @@ export async function planProjectExtensionUpdate(
       );
       candidate = undefined;
     }
-    if (candidate && installed !== undefined) {
-      const {distribution} = candidate;
-      const replaces = replacesInstalled(distribution, installed);
-      if (replaces === undefined) {
-        diagnostics.push(
-          diagnostic(
-            'REPLACES_INVALID',
-            'error',
-            `${distribution.version} declares an invalid \`replaces\` range.`,
-          ),
-        );
-        candidate = undefined;
-      } else if (lt(distribution.version, installed)) {
-        diagnostics.push(
-          diagnostic(
-            'NEWER_INSTALLED',
-            'info',
-            `The installed ${installed} is newer than the latest release ${distribution.version}; it is kept.`,
-          ),
-        );
-        candidate = undefined;
-      } else if (!replaces.compatible) {
-        diagnostics.push(
-          diagnostic(
-            'INCOMPATIBLE_RELEASE',
-            'error',
-            `${distribution.version} is not a compatible upgrade of the installed ${installed}: ${replaces.rule}. Name that version to update anyway.`,
-          ),
-        );
-        candidate = undefined;
-      }
+    if (
+      candidate &&
+      installed !== undefined &&
+      !satisfies(candidate.distribution.version, `^${installed}`)
+    ) {
+      diagnostics.push(
+        diagnostic(
+          'RESOLVE_FAILED',
+          'error',
+          `${reference} resolved to ${candidate.distribution.version}, outside ^${installed}.`,
+        ),
+      );
+      candidate = undefined;
     }
     if (candidate) {
       const {distribution} = candidate;
-      const exactRequest = request.version !== undefined && request.version !== 'latest';
+      const exactRequest =
+        request.version !== undefined &&
+        request.version !== 'latest' &&
+        request.version !== 'latest-compatible';
       if (isPrerelease(distribution.version)) {
         if (exactRequest)
           diagnostics.push(
@@ -1060,8 +1102,8 @@ export interface ProjectExtensionUpgradePlan {
 }
 
 /**
- * Plan the latest compatible release of every extension the project uses, for a one-click
- * upgrade. Each extension is requested as `latest-compatible` in `format`; one whose source is
+ * Plan the newest compatible release (within `^installed`) of every extension the project uses,
+ * for a one-click upgrade. Each extension is requested as `latest-compatible` in `format`; one whose source is
  * unknown names its header suggestion only if `confirmedSuggestions` lists it.
  *
  * The result reports each extension's candidate or what blocks it. `applyProjectExtensionUpdate`

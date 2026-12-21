@@ -85,16 +85,16 @@ sb3-toolchain extensions update-sb3 project.sb3 --output updated.sb3 \
   --format myextension=remote-cacheable --url myextension=https://example.test/ext.js
 ```
 
-| Option                                                                   | Meaning                                                                                                                                                                              |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--output OUTPUT.sb3` / `--dry-run`                                      | Give exactly one: write the result to a different file, or only print the plan                                                                                                       |
-| `--version ID=latest\|latest-compatible\|X.Y.Z`                          | Move the extension to the current stable release, the current stable release only if it is a compatible upgrade, or an exact version, from its recorded source or from `--reference` |
-| `--format ID=FORMAT`                                                     | Change the stored form: `remote-non-cacheable`, `remote-cacheable`, `embedded-file` or `embedded-data`. The bytes and SHA-256 stay the same                                          |
-| `--reference ID=REFERENCE`                                               | Name the source: `npm-package@version\|tag`, a GitHub Release tag URL or a repository URL                                                                                            |
-| `--url ID=URL`                                                           | The address to record for a reference form                                                                                                                                           |
-| `--allow-prerelease`, `--allow-breaking-api`, `--allow-execution-change` | Opt in to what would otherwise block the plan: a prerelease, a reported breaking API change, or a request for unsandboxed execution or added capabilities                            |
-| `--json`                                                                 | Machine-readable plan and diagnostics                                                                                                                                                |
-| `--yes`                                                                  | Replace an existing output file without asking                                                                                                                                       |
+| Option                                                                   | Meaning                                                                                                                                                              |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--output OUTPUT.sb3` / `--dry-run`                                      | Give exactly one: write the result to a different file, or only print the plan                                                                                       |
+| `--version ID=latest\|latest-compatible\|X.Y.Z`                          | Move the extension to the current stable release, the newest stable release within `^installed`, or an exact version, from its recorded source or from `--reference` |
+| `--format ID=FORMAT`                                                     | Change the stored form: `remote-non-cacheable`, `remote-cacheable`, `embedded-file` or `embedded-data`. The bytes and SHA-256 stay the same                          |
+| `--reference ID=REFERENCE`                                               | Name the source: `npm-package@version\|tag`, a GitHub Release tag URL or a repository URL                                                                            |
+| `--url ID=URL`                                                           | The address to record for a reference form                                                                                                                           |
+| `--allow-prerelease`, `--allow-breaking-api`, `--allow-execution-change` | Opt in to what would otherwise block the plan: a prerelease, a reported breaking API change, or a request for unsandboxed execution or added capabilities            |
+| `--json`                                                                 | Machine-readable plan and diagnostics                                                                                                                                |
+| `--yes`                                                                  | Replace an existing output file without asking                                                                                                                       |
 
 Each option that takes `ID=VALUE` may be repeated for different extensions, and at least one of
 `--version`, `--format`, `--reference` or `--url` is required. The input file is never modified.
@@ -268,12 +268,13 @@ const selected = await planProjectExtensionUpgrades(archive, project, {
   `// Package: NPM-NAME`) and names the package or repository it claims, only when the header ID
   is the project's extension ID. It is a suggestion: it becomes a reference only when the caller
   passes it back as `reference`, and the candidate is then verified like any other.
-- `latest-compatible` takes the current stable release only if it may replace the installed
-  version: the candidate descriptor's optional `replaces` semver range must include it, or without
-  `replaces` the release must be within `^installed`. The installed version comes from the Plus
-  Manifest or lock, or from a confirmed suggestion's header version; without one the step is
-  blocked with `INSTALLED_VERSION_UNKNOWN`. An incompatible release is `INCOMPATIBLE_RELEASE`, and
-  an installed version newer than the release is kept (`NEWER_INSTALLED`). All other checks apply.
+- `latest-compatible` lists the stable versions the same npm package or GitHub repository
+  publishes (`listPublishedExtensionVersions`, or the `listVersions` port) and takes the newest
+  within `^installed`, the installed version's caret range. The installed version comes from the
+  Plus Manifest or lock, or from a confirmed suggestion's header version; without one the step is
+  blocked with `INSTALLED_VERSION_UNKNOWN`. With no compatible release the code is kept
+  (`NO_COMPATIBLE_RELEASE`), and a newer major is only reported (`NEWER_MAJOR_AVAILABLE`): name it
+  as an exact version to move to it. All other checks apply.
 - `planProjectExtensionUpgrades` requests `latest-compatible` in `remote-cacheable` form (or
   `format`) for every extension and returns, per extension, its step, whether it `upgrade`s, the
   error codes in `blockedBy`, and `needsConfirmation` for an unconfirmed suggestion. A plan with a

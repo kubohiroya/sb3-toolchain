@@ -95,6 +95,8 @@ function ports(
   const resolved: string[] = [];
   return {
     resolved,
+    listVersions: async () =>
+      Object.keys(releases).map((version) => ({version, reference: `${packageName}@${version}`})),
     resolve: async (reference) => {
       resolved.push(reference);
       const version = reference.slice(reference.lastIndexOf('@') + 1);
@@ -678,20 +680,17 @@ const stampedHeader = [
   `// Package: ${packageName}`,
 ].join('\n');
 
-/**
- * A release of `sample` whose descriptor carries the v2 `replaces` field. The manifest parser this
- * package depends on does not know the field yet and its lock keeps only known fields, so the
- * field is attached the way a parsed descriptor would read it, without becoming a lock field.
- */
-function replacing(
-  version: string,
-  replaces: unknown,
-  options: Parameters<typeof published>[1] = {},
-): PublishedExtension {
-  const release = published(version, options);
-  const distribution = {...release.distribution};
-  Object.defineProperty(distribution, 'replaces', {value: replaces, enumerable: false});
-  return {...release, distribution};
+/** Ports that list exactly `versions` and resolve each to `release(version)`. */
+function listing(
+  versions: string[],
+  release: (version: string) => PublishedExtension = (version) => published(version),
+): ProjectExtensionPlanOptions {
+  return {
+    listVersions: async () =>
+      versions.map((version) => ({version, reference: `${packageName}@${version}`})),
+    resolve: async (reference) => release(reference.slice(reference.lastIndexOf('@') + 1)),
+    verifyRemote: false,
+  };
 }
 
 describe('latest compatible upgrades', () => {
@@ -764,7 +763,7 @@ describe('latest compatible upgrades', () => {
       {[id]: {version: 'latest-compatible', format: 'remote-cacheable', reference: packageName}},
       options,
     );
-    expect(options.resolved).toEqual([`${packageName}@latest`]);
+    expect(options.resolved).toEqual([`${packageName}@1.1.0`]);
     expect(plan.blocked).toBe(false);
     expect(plan.steps[0]).toMatchObject({
       change: 'version-and-format',
@@ -778,71 +777,71 @@ describe('latest compatible upgrades', () => {
     });
   });
 
-  it('accepts the latest release only within the installed major or its declared range', async () => {
+  it('takes the newest stable release within ^installed and only reports a newer major', async () => {
     const {archive, project} = lockedProject();
     const request = {[id]: {version: 'latest-compatible'}};
-    const major = await planProjectExtensionUpdate(archive, project, request, ports('2.0.0'));
-    expect(major.steps[0]).toMatchObject({change: 'none', blocked: true});
-    expect(major.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['INCOMPATIBLE_RELEASE']);
-
-    const resolveTo = (release: PublishedExtension) => ({
-      resolve: async () => release,
-      verifyRemote: false,
+    const options = ports('3.0.0');
+    const plan = await planProjectExtensionUpdate(archive, project, request, options);
+    expect(options.resolved).toEqual([`${packageName}@1.1.0`]);
+    expect(plan.blocked).toBe(false);
+    expect(plan.steps[0]).toMatchObject({
+      change: 'version',
+      to: {version: '1.1.0', reference: `${packageName}@1.1.0`},
     });
-    const declared = await planProjectExtensionUpdate(
-      archive,
-      project,
-      request,
-      resolveTo(replacing('2.1.0', '>=1.0.0 <3')),
-    );
-    expect(declared.blocked).toBe(false);
-    expect(declared.steps[0]).toMatchObject({change: 'version', to: {version: '2.1.0'}});
+    expect(plan.steps[0]!.diagnostics.map((item) => item.code)).toContain('NEWER_MAJOR_AVAILABLE');
 
-    const narrow = await planProjectExtensionUpdate(
+    // Prereleases and other majors are never chosen; nothing compatible keeps the code.
+    const none = await planProjectExtensionUpdate(
       archive,
       project,
       request,
-      resolveTo(replacing('1.2.0', '>=1.1.0')),
+      listing(['0.9.0', '1.5.0-beta.1', '2.0.0']),
     );
-    expect(narrow.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['INCOMPATIBLE_RELEASE']);
+    expect(none.steps[0]).toMatchObject({change: 'none', blocked: false});
+    expect(none.steps[0]!.diagnostics.map((item) => item.code)).toEqual([
+      'NEWER_MAJOR_AVAILABLE',
+      'NO_COMPATIBLE_RELEASE',
+    ]);
 
-    const invalid = await planProjectExtensionUpdate(
-      archive,
-      project,
-      request,
-      resolveTo(replacing('1.2.0', 42)),
-    );
-    expect(invalid.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['REPLACES_INVALID']);
+    const failed = await planProjectExtensionUpdate(archive, project, request, {
+      listVersions: async () => {
+        throw new Error('registry down');
+      },
+    });
+    expect(failed.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['RESOLVE_FAILED']);
 
-    const older = await planProjectExtensionUpdate(
+    // A resolver that answers with another version than the one chosen is not trusted.
+    const wrong = await planProjectExtensionUpdate(
       archive,
       project,
       request,
-      resolveTo(published('0.9.0')),
+      listing(['1.2.0'], () => published('2.0.0')),
     );
-    expect(older.steps[0]).toMatchObject({change: 'none', blocked: false});
-    expect(older.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['NEWER_INSTALLED']);
+    expect(wrong.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['RESOLVE_FAILED']);
+    expect(wrong.blocked).toBe(true);
   });
 
   it('keeps every existing check for a compatible release', async () => {
     const {archive, project} = lockedProject();
     const request = {[id]: {version: 'latest-compatible'}};
-    const check = async (release: PublishedExtension) =>
-      planProjectExtensionUpdate(archive, project, request, {
-        resolve: async () => release,
-        verifyRemote: false,
-      });
-    // Compatible by its declared range, yet unsandboxed or without a used block: still refused.
-    const wider = await check(replacing('3.1.0', '>=1', {execution: 'unsandboxed'}));
+    const check = async (options: Parameters<typeof published>[1]) =>
+      planProjectExtensionUpdate(
+        archive,
+        project,
+        request,
+        listing(['1.2.0'], (version) => published(version, options)),
+      );
+    // Compatible by version, yet unsandboxed, without a used block or for another ID: refused.
+    const wider = await check({execution: 'unsandboxed'});
     expect(wider.steps[0]!.diagnostics.map((item) => item.code)).toContain('EXECUTION_WIDENED');
     expect(wider.blocked).toBe(true);
-    const removed = await check(replacing('3.1.0', '>=1', {opcodes: ['stop']}));
+    const removed = await check({opcodes: ['stop']});
     expect(removed.steps[0]!.diagnostics.map((item) => item.code)).toContain(
       'BLOCK_IN_USE_REMOVED',
     );
-    const otherId = await check(replacing('3.1.0', '>=1', {extensionId: 'other'}));
+    const otherId = await check({extensionId: 'other'});
     expect(otherId.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['ID_MISMATCH']);
-    expect((await check(replacing('3.1.0', '>=1'))).blocked).toBe(false);
+    expect((await check({})).blocked).toBe(false);
   });
 
   it('plans every extension at once and reports what blocks each', async () => {

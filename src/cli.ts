@@ -341,9 +341,8 @@ Project extension updates:
   shown as a suggestion; pass it with --reference to use it.
   extensions update-sb3 changes the version and/or the stored form (remote-non-cacheable,
   remote-cacheable, embedded-file, embedded-data) of the named extensions only. --version
-  resolves latest (the current stable release), latest-compatible (the current stable release
-  only if its descriptor's replaces range, by default ^installed, covers the installed version)
-  or an exact version from the recorded source or from --reference (npm-package@version|tag, a
+  resolves latest (the current stable release), latest-compatible (the newest stable release
+  within ^installed, the installed version's caret range) or an exact version from the recorded source or from --reference (npm-package@version|tag, a
   GitHub Release tag URL or repository URL).
   A form change keeps the same bytes and SHA-256. Each candidate's ID, API, the blocks the
   project uses, the declared runtime requirements and the reference address are checked first.
