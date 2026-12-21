@@ -218,7 +218,9 @@ export function suggestReferenceFromCode(
   const text = new TextDecoder('utf-8').decode(bytes.subarray(0, 4096));
   const headers = new Map<string, string>();
   for (const line of text.replace(/^\uFEFF/u, '').split(/\r?\n/u)) {
-    if (!line.startsWith('//')) break;
+    // A bare `//` ends the header, as in validateBundle: composite bundles follow it with
+    // a `// Bundled extensions:` list whose member `ID:` lines are not this header.
+    if (!/^\/\/\s*\S/u.test(line)) break;
     const match = /^\/\/\s*([A-Za-z]+):\s*(\S.*?)\s*$/u.exec(line);
     if (!match || !HEADER_KEYS.has(match[1]!)) continue;
     if (headers.has(match[1]!)) return undefined;

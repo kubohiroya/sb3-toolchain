@@ -727,6 +727,39 @@ describe('latest compatible upgrades', () => {
     ).toBe(undefined);
   });
 
+  it('ends the header at a bare `//`, so a composite bundle still suggests its reference', () => {
+    // The shape `bundleHeader` writes: a bare `//`, then one `ID:` line per bundled member.
+    const composite = [
+      '// Name: Sample',
+      '// ID: sample',
+      '// By: Someone',
+      '// Version: 4.0.35',
+      '// Repository: https://github.com/outside-editor/sample',
+      `// Package: ${packageName}`,
+      '// License: See the bundled extension notices below.',
+      '//',
+      '// Bundled extensions:',
+      '// - Name: Sample',
+      '//   ID: sample',
+      '//   License: MPL-2.0',
+      '// - Name: Helper',
+      '//   ID: helper',
+      '//   License: MIT',
+      '(function () {})();',
+    ].join('\n');
+    expect(suggestReferenceFromCode(encode(composite), id)).toEqual({
+      reference: packageName,
+      version: '4.0.35',
+      package: packageName,
+      repository: 'https://github.com/outside-editor/sample',
+      basis: 'code-header',
+    });
+    // Nothing after the bare `//` belongs to the header, not even a matching ID.
+    expect(suggestReferenceFromCode(encode(`//\n// ID: sample\n${stampedHeader}\n`), id)).toBe(
+      undefined,
+    );
+  });
+
   it('lists the suggestion only for code of unknown source', async () => {
     const {archive, project} = stampedProject(stampedHeader);
     const [sample, other] = await listProjectExtensions(archive, project);

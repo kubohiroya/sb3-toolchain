@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {assert} from './assert';
+import {COMPOSITE_BUNDLE_LICENSE} from './bundle-header';
 import {extensionHeaderMetadata, unsandboxedRequirement} from './extension-dependencies';
 import {validateExtensionBundleMetadata} from './extension-bundle-metadata';
 import type {ExtensionHeaderMetadata, UnsandboxedRequirement} from './extension-dependencies';
@@ -439,7 +440,7 @@ function bundleHeader(
   ] as const) {
     if (metadata?.[field] !== undefined) lines.push(`// ${label}: ${metadata[field]}`);
   }
-  lines.push('// License: See the bundled extension notices below.');
+  lines.push(`// License: ${COMPOSITE_BUNDLE_LICENSE}`);
   const requirement = bundleUnsandboxedRequirement(components);
   if (requirement !== null) lines.push(`// Unsandboxed: ${requirement}`);
   if (metadata)
