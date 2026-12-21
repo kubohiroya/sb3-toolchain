@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.37.0 - 2026-12-21
+
+- fix(extensions): 複合バンドルの紙芝居を、互換な最新版へ一括で上げられるようにする (#145)
+- `suggestReferenceFromCode`: 単独の `//` 行で冒頭のコメントを終える。複合バンドルの `// Bundled extensions:` 以降にある各メンバーの `ID:` 行を読まず、参照の候補を示せるようにした。
+- `web-distribution`: 複合バンドルの License の定型文（`See the bundled extension notices below.`）を受け付け、配布記述子の license を正とする。ID と Name は従来どおり一致を求める。
+- `planProjectExtensionUpgrades`: 人が確認した拡張 ID にだけ実行条件の変更を要求する `allowExecutionChange` と、その確認を待つ行を示す `needsExecutionConfirmation` を加える。
+
 ## 0.36.0 - 2026-12-21
 
 - feat(extensions): 互換な最新版への一括更新と、コード冒頭からの参照の候補を加える (#143)
