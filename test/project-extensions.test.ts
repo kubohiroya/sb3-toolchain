@@ -933,4 +933,46 @@ describe('latest compatible upgrades', () => {
       planProjectExtensionUpgrades(archive, project, {...ports(), only: ['missing']}),
     ).rejects.toMatchObject({code: 'NOT_USED'});
   });
+
+  it('requests a wider execution mode only for the IDs the person confirmed', async () => {
+    const {archive, project} = stampedProject(stampedHeader);
+    const options = () => ({
+      ...listing(['1.2.0'], (version) => published(version, {execution: 'unsandboxed'})),
+      confirmedSuggestions: [id],
+      only: [id],
+    });
+    const asked = await planProjectExtensionUpgrades(archive, project, options());
+    expect(asked.upgrades[0]).toMatchObject({
+      upgrade: true,
+      blockedBy: ['EXECUTION_WIDENED'],
+      needsConfirmation: false,
+      needsExecutionConfirmation: true,
+    });
+    expect(asked.upgrades[0]!.request.allowExecutionChange).toBe(undefined);
+    // Confirming another ID does not widen this one.
+    const elsewhere = await planProjectExtensionUpgrades(archive, project, {
+      ...options(),
+      allowExecutionChange: ['other'],
+    });
+    expect(elsewhere.upgrades[0]!.blockedBy).toEqual(['EXECUTION_WIDENED']);
+
+    const allowed = await planProjectExtensionUpgrades(archive, project, {
+      ...options(),
+      allowExecutionChange: [id],
+    });
+    expect(allowed.upgrades[0]).toMatchObject({
+      upgrade: true,
+      blockedBy: [],
+      needsExecutionConfirmation: false,
+      request: {allowExecutionChange: true},
+      step: {to: {version: '1.2.0', execution: 'unsandboxed'}},
+    });
+    expect(
+      allowed.upgrades[0]!.step.diagnostics.find((item) => item.code === 'EXECUTION_WIDENED'),
+    ).toMatchObject({severity: 'warning'});
+    expect(allowed.plan.blocked).toBe(false);
+    const result = await applyProjectExtensionUpdate(archive, project, allowed.plan, options());
+    const [sample] = await listProjectExtensions(result.archive, result.project);
+    expect(sample).toMatchObject({version: '1.2.0', execution: 'unsandboxed'});
+  });
 });
