@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.36.0 - 2026-12-21
+
+- feat(extensions): 互換な最新版への一括更新と、コード冒頭からの参照の候補を加える (#143)
+- `project-extensions`: 取得元が分からない埋め込みコードに、冒頭のコメントから読んだ参照の候補（`suggestedReference`）を示す。呼び出し側が渡し返したときだけ使う。
+- `version: 'latest-compatible'` で `^インストール済みの版` に入る最新の安定版を選び、`planProjectExtensionUpgrades` で全拡張を `remote-cacheable` へ一括計画する。
+- `web-distribution`: 公開済みの安定版を一覧する `listPublishedExtensionVersions` を加える。
+
 ## 0.35.3 - 2026-12-14
 
 - fix(release): npm の公開済み版を、展開したファイルで照合する (#141)
