@@ -8,6 +8,8 @@ import {
   applyProjectExtensionUpdate,
   listProjectExtensions,
   planProjectExtensionUpdate,
+  planProjectExtensionUpgrades,
+  suggestReferenceFromCode,
   type ProjectExtensionPlanOptions,
 } from '../src/project-extensions';
 import type {PublishedExtension} from '../src/web-distribution';
@@ -93,6 +95,8 @@ function ports(
   const resolved: string[] = [];
   return {
     resolved,
+    listVersions: async () =>
+      Object.keys(releases).map((version) => ({version, reference: `${packageName}@${version}`})),
     resolve: async (reference) => {
       resolved.push(reference);
       const version = reference.slice(reference.lastIndexOf('@') + 1);
@@ -654,5 +658,246 @@ describe('project extension updates', () => {
       code: 'PLAN_BLOCKED',
     });
     expect({archive, project}).toEqual(before);
+  });
+});
+
+/** A project holding `sample` as a stamped data: URL whose bytes match no publication. */
+function stampedProject(header: string) {
+  const code = `// Name: Sample\n// ID: sample\n// License: MIT\n${header}\n// stamped at build time\n`;
+  return {
+    archive: {} as Record<string, Uint8Array>,
+    project: {
+      targets: [{isStage: true, blocks: {a: {opcode: 'sample_go'}, b: {opcode: 'other_x'}}}],
+      extensions: [id, 'other'],
+      extensionURLs: {[id]: dataUrl(code), other: dataUrl('// other\n')},
+    },
+  };
+}
+
+const stampedHeader = [
+  '// Version: 1.0.0',
+  '// Repository: https://github.com/outside-editor/sample',
+  `// Package: ${packageName}`,
+].join('\n');
+
+/** Ports that list exactly `versions` and resolve each to `release(version)`. */
+function listing(
+  versions: string[],
+  release: (version: string) => PublishedExtension = (version) => published(version),
+): ProjectExtensionPlanOptions {
+  return {
+    listVersions: async () =>
+      versions.map((version) => ({version, reference: `${packageName}@${version}`})),
+    resolve: async (reference) => release(reference.slice(reference.lastIndexOf('@') + 1)),
+    verifyRemote: false,
+  };
+}
+
+describe('latest compatible upgrades', () => {
+  it('suggests a reference from the code header, never from another ID', () => {
+    expect(
+      suggestReferenceFromCode(encode(`// ID: sample\n${stampedHeader}\nthrow 1;\n`), id),
+    ).toEqual({
+      reference: packageName,
+      version: '1.0.0',
+      package: packageName,
+      repository: 'https://github.com/outside-editor/sample',
+      basis: 'code-header',
+    });
+    expect(
+      suggestReferenceFromCode(
+        encode('// ID: sample\n// Version: 4.0.35\n// Repository: https://github.com/a/b.git\n'),
+        id,
+      ),
+    ).toEqual({
+      reference: 'https://github.com/a/b',
+      version: '4.0.35',
+      repository: 'https://github.com/a/b',
+      basis: 'code-header',
+    });
+    expect(suggestReferenceFromCode(encode(`// ID: other\n${stampedHeader}\n`), id)).toBe(
+      undefined,
+    );
+    // The header ends at the first line that is not a comment.
+    expect(
+      suggestReferenceFromCode(encode(`// ID: sample\nconst x = 1;\n${stampedHeader}\n`), id),
+    ).toBe(undefined);
+    expect(
+      suggestReferenceFromCode(encode('// ID: sample\n// ID: sample\n// Package: a\n'), id),
+    ).toBe(undefined);
+  });
+
+  it('lists the suggestion only for code of unknown source', async () => {
+    const {archive, project} = stampedProject(stampedHeader);
+    const [sample, other] = await listProjectExtensions(archive, project);
+    expect(sample).toMatchObject({
+      source: {kind: 'unknown'},
+      suggestedReference: {reference: packageName, version: '1.0.0'},
+    });
+    expect(sample!.diagnostics.map((item) => item.code)).toContain('SOURCE_SUGGESTED');
+    expect(other!.suggestedReference).toBe(undefined);
+    const locked = lockedProject();
+    expect(
+      (await listProjectExtensions(locked.archive, locked.project))[0]!.suggestedReference,
+    ).toBe(undefined);
+  });
+
+  it('uses a suggestion only when the request names it back', async () => {
+    const {archive, project} = stampedProject(stampedHeader);
+    const options = ports();
+    const unconfirmed = await planProjectExtensionUpdate(
+      archive,
+      project,
+      {[id]: {version: 'latest-compatible', format: 'remote-cacheable'}},
+      options,
+    );
+    expect(unconfirmed.steps[0]!.diagnostics.map((item) => item.code)).toContain(
+      'INSTALLED_VERSION_UNKNOWN',
+    );
+    expect(unconfirmed.blocked).toBe(true);
+    expect(options.resolved).toEqual([]);
+
+    const plan = await planProjectExtensionUpdate(
+      archive,
+      project,
+      {[id]: {version: 'latest-compatible', format: 'remote-cacheable', reference: packageName}},
+      options,
+    );
+    expect(options.resolved).toEqual([`${packageName}@1.1.0`]);
+    expect(plan.blocked).toBe(false);
+    expect(plan.steps[0]).toMatchObject({
+      change: 'version-and-format',
+      to: {version: '1.1.0', format: 'remote-cacheable', url: cdn('1.1.0')},
+    });
+    const result = await applyProjectExtensionUpdate(archive, project, plan, options);
+    expect((await listProjectExtensions(result.archive, result.project))[0]).toMatchObject({
+      format: 'remote-cacheable',
+      version: '1.1.0',
+      source: {kind: 'npm', package: packageName, version: '1.1.0'},
+    });
+  });
+
+  it('takes the newest stable release within ^installed and only reports a newer major', async () => {
+    const {archive, project} = lockedProject();
+    const request = {[id]: {version: 'latest-compatible'}};
+    const options = ports('3.0.0');
+    const plan = await planProjectExtensionUpdate(archive, project, request, options);
+    expect(options.resolved).toEqual([`${packageName}@1.1.0`]);
+    expect(plan.blocked).toBe(false);
+    expect(plan.steps[0]).toMatchObject({
+      change: 'version',
+      to: {version: '1.1.0', reference: `${packageName}@1.1.0`},
+    });
+    expect(plan.steps[0]!.diagnostics.map((item) => item.code)).toContain('NEWER_MAJOR_AVAILABLE');
+
+    // Prereleases and other majors are never chosen; nothing compatible keeps the code.
+    const none = await planProjectExtensionUpdate(
+      archive,
+      project,
+      request,
+      listing(['0.9.0', '1.5.0-beta.1', '2.0.0']),
+    );
+    expect(none.steps[0]).toMatchObject({change: 'none', blocked: false});
+    expect(none.steps[0]!.diagnostics.map((item) => item.code)).toEqual([
+      'NEWER_MAJOR_AVAILABLE',
+      'NO_COMPATIBLE_RELEASE',
+    ]);
+
+    const failed = await planProjectExtensionUpdate(archive, project, request, {
+      listVersions: async () => {
+        throw new Error('registry down');
+      },
+    });
+    expect(failed.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['RESOLVE_FAILED']);
+
+    // A resolver that answers with another version than the one chosen is not trusted.
+    const wrong = await planProjectExtensionUpdate(
+      archive,
+      project,
+      request,
+      listing(['1.2.0'], () => published('2.0.0')),
+    );
+    expect(wrong.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['RESOLVE_FAILED']);
+    expect(wrong.blocked).toBe(true);
+  });
+
+  it('keeps every existing check for a compatible release', async () => {
+    const {archive, project} = lockedProject();
+    const request = {[id]: {version: 'latest-compatible'}};
+    const check = async (options: Parameters<typeof published>[1]) =>
+      planProjectExtensionUpdate(
+        archive,
+        project,
+        request,
+        listing(['1.2.0'], (version) => published(version, options)),
+      );
+    // Compatible by version, yet unsandboxed, without a used block or for another ID: refused.
+    const wider = await check({execution: 'unsandboxed'});
+    expect(wider.steps[0]!.diagnostics.map((item) => item.code)).toContain('EXECUTION_WIDENED');
+    expect(wider.blocked).toBe(true);
+    const removed = await check({opcodes: ['stop']});
+    expect(removed.steps[0]!.diagnostics.map((item) => item.code)).toContain(
+      'BLOCK_IN_USE_REMOVED',
+    );
+    const otherId = await check({extensionId: 'other'});
+    expect(otherId.steps[0]!.diagnostics.map((item) => item.code)).toEqual(['ID_MISMATCH']);
+    expect((await check({})).blocked).toBe(false);
+  });
+
+  it('plans every extension at once and reports what blocks each', async () => {
+    const {archive, project} = stampedProject(stampedHeader);
+    const first = await planProjectExtensionUpgrades(archive, project, ports());
+    expect(
+      first.upgrades.map(({id: extensionId, upgrade, blockedBy, needsConfirmation}) => ({
+        extensionId,
+        upgrade,
+        blockedBy,
+        needsConfirmation,
+      })),
+    ).toEqual([
+      {
+        extensionId: id,
+        upgrade: false,
+        // Nothing resolved, so nothing has an address for the remote form either.
+        blockedBy: ['INSTALLED_VERSION_UNKNOWN', 'URL_REQUIRED'],
+        needsConfirmation: true,
+      },
+      {
+        extensionId: 'other',
+        upgrade: false,
+        blockedBy: ['INSTALLED_VERSION_UNKNOWN', 'URL_REQUIRED'],
+        needsConfirmation: false,
+      },
+    ]);
+
+    const confirmed = await planProjectExtensionUpgrades(archive, project, {
+      ...ports(),
+      confirmedSuggestions: [id],
+    });
+    expect(confirmed.upgrades[0]).toMatchObject({
+      upgrade: true,
+      blockedBy: [],
+      needsConfirmation: false,
+      request: {version: 'latest-compatible', format: 'remote-cacheable', reference: packageName},
+      step: {to: {version: '1.1.0', format: 'remote-cacheable'}},
+    });
+    expect(confirmed.plan.blocked).toBe(true);
+
+    const options = ports();
+    const selected = await planProjectExtensionUpgrades(archive, project, {
+      ...options,
+      confirmedSuggestions: [id],
+      only: confirmed.upgrades
+        .filter((item) => item.upgrade && !item.blockedBy.length)
+        .map((item) => item.id),
+    });
+    expect(selected.plan.blocked).toBe(false);
+    const result = await applyProjectExtensionUpdate(archive, project, selected.plan, options);
+    const [sample, other] = await listProjectExtensions(result.archive, result.project);
+    expect(sample).toMatchObject({format: 'remote-cacheable', version: '1.1.0'});
+    expect(other).toMatchObject({format: 'embedded-data', source: {kind: 'unknown'}});
+    await expect(
+      planProjectExtensionUpgrades(archive, project, {...ports(), only: ['missing']}),
+    ).rejects.toMatchObject({code: 'NOT_USED'});
   });
 });

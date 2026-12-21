@@ -15,12 +15,15 @@
  *
  * Nothing here is guessed. A source is known only from the project's own extension lock whose
  * digest matches the code it holds, or from a reference the caller names: an ID, a name or a URL
- * never identifies a package. No extension JavaScript is evaluated, and no result grants
+ * never identifies a package. For code of unknown source the leading comment header of the
+ * embedded code may name where it says it comes from; that is offered as `suggestedReference`,
+ * read as text and never trusted until the caller passes it back as its own reference. No extension JavaScript is evaluated, and no result grants
  * execution: a host asks its own trust provider about the code it is going to run.
  */
 
-import {lt, valid} from 'semver';
+import {gt, lt, rcompare, satisfies, valid} from 'semver';
 import {LoaderError, validateManifest} from '@kubohiroya/turbowarp-extension-loader';
+import {NPM_PACKAGE} from '@kubohiroya/turbowarp-extension-manifest/distribution';
 import {
   sb3SaveCapabilities,
   type Sb3SaveCapabilities,
@@ -46,9 +49,11 @@ import {
   type ExtensionApiCompatibilityChange,
 } from './extension-api-manifest';
 import {
+  listPublishedExtensionVersions,
   resolvePublishedExtension,
   type PublishedExtension,
   type PublishedExtensionSource,
+  type PublishedExtensionVersion,
 } from './web-distribution';
 
 export type ProjectArchive = Readonly<Record<string, Uint8Array>>;
@@ -66,6 +71,7 @@ export class ProjectExtensionError extends Error {
 
 export type ProjectExtensionDiagnosticCode =
   | 'SOURCE_UNKNOWN'
+  | 'SOURCE_SUGGESTED'
   | 'LEGACY_DATA_URL'
   | 'LOCK_STALE'
   | 'LOCK_INVALID'
@@ -74,6 +80,9 @@ export type ProjectExtensionDiagnosticCode =
   | 'PRERELEASE'
   | 'PRERELEASE_NOT_REQUESTED'
   | 'DOWNGRADE'
+  | 'INSTALLED_VERSION_UNKNOWN'
+  | 'NO_COMPATIBLE_RELEASE'
+  | 'NEWER_MAJOR_AVAILABLE'
   | 'API_UNVERIFIED'
   | 'API_CHANGED'
   | 'API_BREAKING'
@@ -105,6 +114,22 @@ export type ProjectExtensionSource =
   | Readonly<{kind: 'build'}>
   | Readonly<{kind: 'unknown'}>;
 
+/**
+ * Where code of unknown source says it comes from, read from its leading `// Key: value` comment
+ * header (`ID`, `Version`, `Repository`, `Package`) as text. It is a claim of the code, not a
+ * verified source: only a caller that passes `reference` back in a request makes it one, and the
+ * candidate it resolves is then verified like any named reference.
+ */
+export interface ProjectExtensionSuggestion {
+  /** The npm package if the header names one, otherwise the GitHub repository URL. */
+  readonly reference: string;
+  /** The exact version the header declares, if it declares a valid one. */
+  readonly version?: string;
+  readonly package?: string;
+  readonly repository?: string;
+  readonly basis: 'code-header';
+}
+
 export interface ProjectExtension {
   readonly id: string;
   readonly format: Sb3SaveFormat;
@@ -117,6 +142,8 @@ export interface ProjectExtension {
   readonly capabilities: readonly string[];
   readonly dependencies: readonly string[];
   readonly source: ProjectExtensionSource;
+  /** Present only when `source` is unknown and the embedded code's header names a source. */
+  readonly suggestedReference?: ProjectExtensionSuggestion;
   readonly diagnostics: readonly ProjectExtensionDiagnostic[];
 }
 
@@ -176,6 +203,47 @@ function sourceOf(lock: ExtensionArtifactLock | undefined): ProjectExtensionSour
     : {kind: 'github', repository: source.repository, tag: source.tag};
 }
 
+const GITHUB_REPOSITORY = /^https:\/\/github\.com\/([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/u;
+const HEADER_KEYS = new Set(['ID', 'Version', 'Repository', 'Package']);
+
+/**
+ * Read the leading `// Key: value` lines of embedded code as text and suggest the reference they
+ * name. Nothing is evaluated. The header must declare this very extension ID, once.
+ */
+export function suggestReferenceFromCode(
+  bytes: Uint8Array,
+  id: string,
+): ProjectExtensionSuggestion | undefined {
+  // The sample can end mid-character; a replacement character there is harmless to a header.
+  const text = new TextDecoder('utf-8').decode(bytes.subarray(0, 4096));
+  const headers = new Map<string, string>();
+  for (const line of text.replace(/^\uFEFF/u, '').split(/\r?\n/u)) {
+    if (!line.startsWith('//')) break;
+    const match = /^\/\/\s*([A-Za-z]+):\s*(\S.*?)\s*$/u.exec(line);
+    if (!match || !HEADER_KEYS.has(match[1]!)) continue;
+    if (headers.has(match[1]!)) return undefined;
+    headers.set(match[1]!, match[2]!);
+  }
+  if (headers.get('ID') !== id) return undefined;
+  const packageName = headers.get('Package')?.replace(/^npm:/u, '');
+  const npm = packageName && NPM_PACKAGE.test(packageName) ? packageName : undefined;
+  const repository = GITHUB_REPOSITORY.exec(headers.get('Repository') ?? '');
+  const github =
+    repository && repository[2] !== '.' && repository[2] !== '..'
+      ? `https://github.com/${repository[1]}/${repository[2]}`
+      : undefined;
+  const reference = npm ?? github;
+  if (!reference) return undefined;
+  const version = headers.get('Version')?.replace(/^v/u, '');
+  return Object.freeze({
+    reference,
+    ...(version && valid(version) === version ? {version} : {}),
+    ...(npm ? {package: npm} : {}),
+    ...(github ? {repository: github} : {}),
+    basis: 'code-header' as const,
+  });
+}
+
 async function read(archive: ProjectArchive, project: ProjectDocument): Promise<ReadState> {
   const payloads = await readSb3Extensions(archive, project);
   const {locks: recorded, invalid} = readLocks(archive);
@@ -213,12 +281,24 @@ async function read(archive: ProjectArchive, project: ProjectDocument): Promise<
     }
     if (lock) locks.set(payload.id, lock);
     const source = sourceOf(lock);
+    const suggestion =
+      source.kind === 'unknown' && payload.bytes
+        ? suggestReferenceFromCode(payload.bytes, payload.id)
+        : undefined;
     if (source.kind === 'unknown')
       diagnostics.push(
         diagnostic(
           'SOURCE_UNKNOWN',
           'info',
           'The source and version of this code are unknown. Name a published reference to update it.',
+        ),
+      );
+    if (suggestion)
+      diagnostics.push(
+        diagnostic(
+          'SOURCE_SUGGESTED',
+          'info',
+          `The code's own header says it is ${suggestion.reference}${suggestion.version ? ` ${suggestion.version}` : ''}. Confirm it to use it as the reference.`,
         ),
       );
     return Object.freeze({
@@ -232,6 +312,7 @@ async function read(archive: ProjectArchive, project: ProjectDocument): Promise<
       capabilities: Object.freeze([...(payload.spec?.capabilities ?? [])]),
       dependencies: Object.freeze([...(payload.spec?.dependencies ?? [])]),
       source: Object.freeze(source),
+      ...(suggestion ? {suggestedReference: suggestion} : {}),
       diagnostics: Object.freeze(diagnostics),
     });
   });
@@ -248,7 +329,15 @@ export async function listProjectExtensions(
 
 /** What to do with one extension. Leaving `version` out keeps the current code. */
 export interface ProjectExtensionRequest {
-  /** `latest` (the current stable release) or an exact version. */
+  /**
+   * `latest` (the current stable release), `latest-compatible` (the newest stable release within
+   * `^installed`, the installed version's caret range) or an exact version.
+   *
+   * For `latest-compatible` the installed version comes from the project's Plus Manifest or lock,
+   * or from `suggestedReference.version` when this request passes that suggestion back as its
+   * `reference`. Without one the step is blocked. With no newer compatible release the code is
+   * kept, and a newer major is only reported: name it as an exact version to move to it.
+   */
   readonly version?: string | undefined;
   /**
    * A published reference: `npm-package@version|tag`, a GitHub Release tag URL or a GitHub
@@ -268,6 +357,16 @@ export interface ProjectExtensionRequest {
 
 export interface ProjectExtensionPlanOptions {
   readonly capabilities?: Sb3SaveCapabilities | undefined;
+  /**
+   * Lists the stable versions of a reference's package or repository, for `latest-compatible`.
+   * Defaults to `listPublishedExtensionVersions`.
+   */
+  readonly listVersions?:
+    | ((
+        reference: string,
+        options: {signal?: AbortSignal},
+      ) => Promise<readonly PublishedExtensionVersion[]>)
+    | undefined;
   /** Resolves a published reference. Defaults to `resolvePublishedExtension`. */
   readonly resolve?:
     | ((reference: string, options: {signal?: AbortSignal}) => Promise<PublishedExtension>)
@@ -386,7 +485,7 @@ function referenceFor(
   request: ProjectExtensionRequest,
   lock: ExtensionArtifactLock | undefined,
 ): string | undefined {
-  const version = request.version;
+  const version = request.version === 'latest-compatible' ? 'latest' : request.version;
   if (request.reference !== undefined) {
     const reference = request.reference.trim();
     if (version === undefined) return reference;
@@ -433,6 +532,59 @@ function usedOpcodes(project: ProjectDocument, id: string): Set<string> {
     }
   }
   return used;
+}
+
+const normalizedReference = (value: string) =>
+  value
+    .trim()
+    .replace(/^npm:/u, '')
+    .replace(/(?:\.git)?\/?$/u, '');
+
+/** True when the request names, as its own reference, the source the code's header suggested. */
+function confirmsSuggestion(
+  request: ProjectExtensionRequest,
+  suggestion: ProjectExtensionSuggestion | undefined,
+): boolean {
+  if (!suggestion || request.reference === undefined) return false;
+  const named = normalizedReference(request.reference);
+  return [suggestion.reference, suggestion.package, suggestion.repository].some(
+    (item) => item !== undefined && normalizedReference(item) === named,
+  );
+}
+
+/** The version the project now holds, as far as its records (or a confirmed header) say. */
+function installedVersionOf(
+  current: ProjectExtension,
+  request: ProjectExtensionRequest,
+): string | undefined {
+  if (current.version && valid(current.version)) return valid(current.version)!;
+  if (current.source.kind === 'npm' && valid(current.source.version)) return current.source.version;
+  if (current.source.kind === 'github') {
+    const version = current.source.tag.replace(/^v/u, '');
+    if (valid(version) === version) return version;
+  }
+  if (confirmsSuggestion(request, current.suggestedReference))
+    return current.suggestedReference!.version;
+  return undefined;
+}
+
+/**
+ * The newest stable version within `^installed`, and the newest stable version outside it if that
+ * is newer still.
+ */
+function newestCompatible(
+  versions: readonly PublishedExtensionVersion[],
+  installed: string,
+): {compatible?: PublishedExtensionVersion; newer?: PublishedExtensionVersion} {
+  const stable = versions
+    .filter(({version}) => valid(version) === version && !isPrerelease(version))
+    .sort((a, b) => rcompare(a.version, b.version));
+  const compatible = stable.find(({version}) => satisfies(version, `^${installed}`));
+  const newest = stable[0];
+  return {
+    ...(compatible ? {compatible} : {}),
+    ...(newest && gt(newest.version, compatible?.version ?? installed) ? {newer: newest} : {}),
+  };
 }
 
 async function verifyAddress(
@@ -523,6 +675,8 @@ export async function planProjectExtensionUpdate(
   {
     resolve = (reference, options) => resolvePublishedExtension(reference, options),
     fetch: fetchBytes = globalThis.fetch,
+    listVersions = (reference, options) =>
+      listPublishedExtensionVersions(reference, {fetchImpl: fetchBytes, ...options}),
     verifyRemote = true,
     signal,
     timeoutMs = 30_000,
@@ -539,10 +693,11 @@ export async function planProjectExtensionUpdate(
     if (
       request.version !== undefined &&
       request.version !== 'latest' &&
+      request.version !== 'latest-compatible' &&
       !exactVersion(request.version)
     )
       throw new ProjectExtensionError(
-        `Version for ${id} must be "latest" or an exact version.`,
+        `Version for ${id} must be "latest", "latest-compatible" or an exact version.`,
         'INVALID_VERSION',
       );
     const diagnostics: ProjectExtensionDiagnostic[] = [];
@@ -552,9 +707,71 @@ export async function planProjectExtensionUpdate(
     let candidate: PublishedExtension | undefined;
     let reference: string | undefined;
     const wantsVersion = request.version !== undefined || request.reference !== undefined;
-    if (wantsVersion) {
+    const compatibleOnly = request.version === 'latest-compatible';
+    const installed = compatibleOnly ? installedVersionOf(current, request) : undefined;
+    if (compatibleOnly && installed === undefined) {
+      diagnostics.push(
+        diagnostic(
+          'INSTALLED_VERSION_UNKNOWN',
+          'error',
+          current.suggestedReference?.version &&
+            !confirmsSuggestion(request, current.suggestedReference)
+            ? `The installed version is not recorded. The code's header says ${current.suggestedReference.version}; confirm ${current.suggestedReference.reference} as the reference to use it.`
+            : 'The installed version is not recorded, so a compatible release cannot be chosen. Name an exact version.',
+        ),
+      );
+    } else if (wantsVersion) {
       reference = referenceFor(request, lock);
-      if (reference === undefined) {
+      if (reference !== undefined && installed !== undefined) {
+        // `latest-compatible`: list what the same source publishes and pick within ^installed.
+        const listed = reference;
+        reference = undefined;
+        try {
+          const {compatible, newer} = newestCompatible(
+            await listVersions(listed, signal ? {signal} : {}),
+            installed,
+          );
+          if (newer)
+            diagnostics.push(
+              diagnostic(
+                'NEWER_MAJOR_AVAILABLE',
+                'info',
+                `${newer.version} is outside ^${installed}; name it as an exact version to move to it.`,
+              ),
+            );
+          if (compatible) reference = compatible.reference;
+          else
+            diagnostics.push(
+              diagnostic(
+                'NO_COMPATIBLE_RELEASE',
+                'info',
+                `No stable release within ^${installed} is published; the code is kept.`,
+              ),
+            );
+        } catch (error) {
+          signal?.throwIfAborted();
+          diagnostics.push(
+            diagnostic(
+              'RESOLVE_FAILED',
+              'error',
+              `${listed}: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+        }
+        if (reference !== undefined)
+          try {
+            candidate = await resolve(reference, signal ? {signal} : {});
+          } catch (error) {
+            signal?.throwIfAborted();
+            diagnostics.push(
+              diagnostic(
+                'RESOLVE_FAILED',
+                'error',
+                `${reference}: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+            );
+          }
+      } else if (reference === undefined) {
         diagnostics.push(
           diagnostic(
             'SOURCE_UNKNOWN',
@@ -593,9 +810,26 @@ export async function planProjectExtensionUpdate(
       );
       candidate = undefined;
     }
+    if (
+      candidate &&
+      installed !== undefined &&
+      !satisfies(candidate.distribution.version, `^${installed}`)
+    ) {
+      diagnostics.push(
+        diagnostic(
+          'RESOLVE_FAILED',
+          'error',
+          `${reference} resolved to ${candidate.distribution.version}, outside ^${installed}.`,
+        ),
+      );
+      candidate = undefined;
+    }
     if (candidate) {
       const {distribution} = candidate;
-      const exactRequest = request.version !== undefined && request.version !== 'latest';
+      const exactRequest =
+        request.version !== undefined &&
+        request.version !== 'latest' &&
+        request.version !== 'latest-compatible';
       if (isPrerelease(distribution.version)) {
         if (exactRequest)
           diagnostics.push(
@@ -834,6 +1068,99 @@ export async function planProjectExtensionUpdate(
   });
   candidatesOf.set(plan, candidates);
   return plan;
+}
+
+export interface ProjectExtensionUpgradeOptions extends ProjectExtensionPlanOptions {
+  /** The form to store the code in. Defaults to `remote-cacheable`, loaded by the Loader. */
+  readonly format?: Sb3SaveFormat | undefined;
+  /**
+   * IDs whose `suggestedReference` the person confirmed. Only these name the suggestion as their
+   * reference; an unconfirmed suggestion is shown, never used.
+   */
+  readonly confirmedSuggestions?: readonly string[] | undefined;
+  /** Plan only these IDs, e.g. the ones the person left selected. Defaults to every extension. */
+  readonly only?: readonly string[] | undefined;
+}
+
+export interface ProjectExtensionUpgrade {
+  readonly id: string;
+  readonly current: ProjectExtension;
+  /** The request this extension was planned with, to plan it again on its own. */
+  readonly request: ProjectExtensionRequest;
+  readonly step: ProjectExtensionPlanStep;
+  /** The step replaces the code with a verified, newer release. */
+  readonly upgrade: boolean;
+  /** Error codes that block this step; empty when it can be applied. */
+  readonly blockedBy: readonly ProjectExtensionDiagnosticCode[];
+  /** A header suggestion exists that the person has not confirmed. */
+  readonly needsConfirmation: boolean;
+}
+
+export interface ProjectExtensionUpgradePlan {
+  readonly plan: ProjectExtensionPlan;
+  readonly upgrades: readonly ProjectExtensionUpgrade[];
+}
+
+/**
+ * Plan the newest compatible release (within `^installed`) of every extension the project uses,
+ * for a one-click upgrade. Each extension is requested as `latest-compatible` in `format`; one whose source is
+ * unknown names its header suggestion only if `confirmedSuggestions` lists it.
+ *
+ * The result reports each extension's candidate or what blocks it. `applyProjectExtensionUpdate`
+ * applies a plan only when nothing in it is blocked, so a host plans again with `only` set to
+ * the extensions it will apply (for example those with `upgrade` and no `blockedBy`).
+ */
+export async function planProjectExtensionUpgrades(
+  archive: ProjectArchive,
+  project: ProjectDocument,
+  {
+    format = 'remote-cacheable',
+    confirmedSuggestions = [],
+    only,
+    ...options
+  }: ProjectExtensionUpgradeOptions = {},
+): Promise<ProjectExtensionUpgradePlan> {
+  const extensions = await listProjectExtensions(archive, project);
+  for (const id of only ?? [])
+    if (!extensions.some((extension) => extension.id === id))
+      throw new ProjectExtensionError(`Extension ${id} is not used by this project.`, 'NOT_USED');
+  const selected = extensions.filter((extension) => !only || only.includes(extension.id));
+  const requests: Record<string, ProjectExtensionRequest> = {};
+  for (const extension of selected) {
+    const suggestion = extension.suggestedReference;
+    requests[extension.id] = Object.freeze({
+      version: 'latest-compatible',
+      format,
+      ...(suggestion && confirmedSuggestions.includes(extension.id)
+        ? {reference: suggestion.reference}
+        : {}),
+    });
+  }
+  const plan = await planProjectExtensionUpdate(archive, project, requests, options);
+  const upgrades = selected.map((current): ProjectExtensionUpgrade => {
+    const step = plan.steps.find((item) => item.id === current.id)!;
+    const request = requests[current.id]!;
+    const installed = installedVersionOf(current, request);
+    return Object.freeze({
+      id: current.id,
+      current,
+      request,
+      step,
+      upgrade:
+        (step.change === 'version' || step.change === 'version-and-format') &&
+        step.to.version !== undefined &&
+        installed !== undefined &&
+        gt(step.to.version, installed),
+      blockedBy: Object.freeze([
+        ...new Set(
+          step.diagnostics.filter(({severity}) => severity === 'error').map(({code}) => code),
+        ),
+      ]),
+      needsConfirmation:
+        current.suggestedReference !== undefined && request.reference === undefined,
+    });
+  });
+  return Object.freeze({plan, upgrades: Object.freeze(upgrades)});
 }
 
 export interface ProjectExtensionApplyOptions {

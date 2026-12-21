@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import type {ExtensionRuntimeDeclaration} from '@kubohiroya/turbowarp-extension-manifest/distribution';
 import {describe, expect, it, vi} from 'vitest';
-import {resolvePublishedExtension} from '../src/web-distribution';
+import {listPublishedExtensionVersions, resolvePublishedExtension} from '../src/web-distribution';
 import {
   lockPublishedExtension,
   validateExtensionArtifactLock,
@@ -385,5 +385,74 @@ describe('published extension resolution', () => {
       code: 'INVALID_REFERENCE',
     });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('listPublishedExtensionVersions', () => {
+  const respond = (routes: Record<string, unknown>, seen: Request[] = []) =>
+    (async (url: string, init?: RequestInit) => {
+      seen.push(new Request(url, init));
+      return url in routes
+        ? new Response(JSON.stringify(routes[url]))
+        : new Response('missing', {status: 404});
+    }) as unknown as typeof fetch;
+
+  it('lists the stable npm versions of the package a reference names', async () => {
+    const seen: Request[] = [];
+    const fetchImpl = respond(
+      {
+        'https://registry.npmjs.org/%40outside-editor%2Fsample': {
+          name: packageName,
+          versions: {'1.0.0': {}, '1.1.0-beta.1': {}, '1.1.0': {}, 'not-a-version': {}},
+        },
+      },
+      seen,
+    );
+    await expect(
+      listPublishedExtensionVersions(`${packageName}@latest`, {fetchImpl}),
+    ).resolves.toEqual([
+      {version: '1.0.0', reference: `${packageName}@1.0.0`},
+      {version: '1.1.0', reference: `${packageName}@1.1.0`},
+    ]);
+    expect(seen[0]!.headers.get('accept')).toBe('application/vnd.npm.install-v1+json');
+    expect(seen[0]!.credentials).toBe('omit');
+    await expect(
+      listPublishedExtensionVersions('@outside-editor/other', {fetchImpl}),
+    ).rejects.toMatchObject({code: 'HTTP_ERROR'});
+    await expect(
+      listPublishedExtensionVersions(packageName, {
+        fetchImpl: respond({
+          'https://registry.npmjs.org/%40outside-editor%2Fsample': {name: 'other', versions: {}},
+        }),
+      }),
+    ).rejects.toMatchObject({code: 'NPM_METADATA'});
+  });
+
+  it('lists stable GitHub Releases with their exact tag references', async () => {
+    const fetchImpl = respond({
+      'https://api.github.com/repos/outside-editor/sample/releases?per_page=100&page=1': [
+        {tag_name: 'v1.2.3', draft: false, prerelease: false},
+        {tag_name: '1.3.0', draft: false, prerelease: false},
+        {tag_name: 'v2.0.0-beta.1', draft: false, prerelease: false},
+        {tag_name: 'v2.0.0', draft: false, prerelease: true},
+        {tag_name: 'v2.1.0', draft: true, prerelease: false},
+        {tag_name: 'nightly', draft: false, prerelease: false},
+      ],
+    });
+    await expect(
+      listPublishedExtensionVersions(
+        'https://github.com/outside-editor/sample/releases/tag/v1.0.0',
+        {fetchImpl},
+      ),
+    ).resolves.toEqual([
+      {
+        version: '1.2.3',
+        reference: 'https://github.com/outside-editor/sample/releases/tag/v1.2.3',
+      },
+      {
+        version: '1.3.0',
+        reference: 'https://github.com/outside-editor/sample/releases/tag/1.3.0',
+      },
+    ]);
   });
 });

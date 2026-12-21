@@ -85,16 +85,16 @@ sb3-toolchain extensions update-sb3 project.sb3 --output updated.sb3 \
   --format myextension=remote-cacheable --url myextension=https://example.test/ext.js
 ```
 
-| Option                                                                   | Meaning                                                                                                                                                   |
-| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--output OUTPUT.sb3` / `--dry-run`                                      | Give exactly one: write the result to a different file, or only print the plan                                                                            |
-| `--version ID=latest\|X.Y.Z`                                             | Move the extension to the current stable release or an exact version, from its recorded source or from `--reference`                                      |
-| `--format ID=FORMAT`                                                     | Change the stored form: `remote-non-cacheable`, `remote-cacheable`, `embedded-file` or `embedded-data`. The bytes and SHA-256 stay the same               |
-| `--reference ID=REFERENCE`                                               | Name the source: `npm-package@version\|tag`, a GitHub Release tag URL or a repository URL                                                                 |
-| `--url ID=URL`                                                           | The address to record for a reference form                                                                                                                |
-| `--allow-prerelease`, `--allow-breaking-api`, `--allow-execution-change` | Opt in to what would otherwise block the plan: a prerelease, a reported breaking API change, or a request for unsandboxed execution or added capabilities |
-| `--json`                                                                 | Machine-readable plan and diagnostics                                                                                                                     |
-| `--yes`                                                                  | Replace an existing output file without asking                                                                                                            |
+| Option                                                                   | Meaning                                                                                                                                                              |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--output OUTPUT.sb3` / `--dry-run`                                      | Give exactly one: write the result to a different file, or only print the plan                                                                                       |
+| `--version ID=latest\|latest-compatible\|X.Y.Z`                          | Move the extension to the current stable release, the newest stable release within `^installed`, or an exact version, from its recorded source or from `--reference` |
+| `--format ID=FORMAT`                                                     | Change the stored form: `remote-non-cacheable`, `remote-cacheable`, `embedded-file` or `embedded-data`. The bytes and SHA-256 stay the same                          |
+| `--reference ID=REFERENCE`                                               | Name the source: `npm-package@version\|tag`, a GitHub Release tag URL or a repository URL                                                                            |
+| `--url ID=URL`                                                           | The address to record for a reference form                                                                                                                           |
+| `--allow-prerelease`, `--allow-breaking-api`, `--allow-execution-change` | Opt in to what would otherwise block the plan: a prerelease, a reported breaking API change, or a request for unsandboxed execution or added capabilities            |
+| `--json`                                                                 | Machine-readable plan and diagnostics                                                                                                                                |
+| `--yes`                                                                  | Replace an existing output file without asking                                                                                                                       |
 
 Each option that takes `ID=VALUE` may be repeated for different extensions, and at least one of
 `--version`, `--format`, `--reference` or `--url` is required. The input file is never modified.
@@ -234,6 +234,7 @@ import {
   applyProjectExtensionUpdate,
   listProjectExtensions,
   planProjectExtensionUpdate,
+  planProjectExtensionUpgrades,
 } from '@kubohiroya/sb3-toolchain/project-extensions';
 
 const extensions = await listProjectExtensions(archive, project);
@@ -243,6 +244,18 @@ const plan = await planProjectExtensionUpdate(archive, project, {
 if (!plan.blocked) {
   const result = await applyProjectExtensionUpdate(archive, project, plan); // new archive and project
 }
+
+// Upgrade every extension to its latest compatible release, loaded by the Extension Loader.
+const {upgrades} = await planProjectExtensionUpgrades(archive, project, {
+  confirmedSuggestions: ['myextension'], // header suggestions the person confirmed
+});
+const ready = upgrades
+  .filter((item) => item.upgrade && !item.blockedBy.length)
+  .map((item) => item.id);
+const selected = await planProjectExtensionUpgrades(archive, project, {
+  confirmedSuggestions: ['myextension'],
+  only: ready,
+});
 ```
 
 - A source is known only from the SB3's own extension lock (`tw-plus/extension-locks.json`) for the
@@ -250,6 +263,22 @@ if (!plan.blocked) {
   URL never identifies a package, and no extension JavaScript is evaluated.
 - `latest` is the current stable release. A prerelease that `latest` or a tag resolves to blocks the
   step unless `allowPrerelease` is set; an exact prerelease is an explicit request.
+- For code of unknown source, `suggestedReference` reads the embedded code's leading comment
+  header as text (`// ID:`, `// Version:`, `// Repository: https://github.com/OWNER/REPO`,
+  `// Package: NPM-NAME`) and names the package or repository it claims, only when the header ID
+  is the project's extension ID. It is a suggestion: it becomes a reference only when the caller
+  passes it back as `reference`, and the candidate is then verified like any other.
+- `latest-compatible` lists the stable versions the same npm package or GitHub repository
+  publishes (`listPublishedExtensionVersions`, or the `listVersions` port) and takes the newest
+  within `^installed`, the installed version's caret range. The installed version comes from the
+  Plus Manifest or lock, or from a confirmed suggestion's header version; without one the step is
+  blocked with `INSTALLED_VERSION_UNKNOWN`. With no compatible release the code is kept
+  (`NO_COMPATIBLE_RELEASE`), and a newer major is only reported (`NEWER_MAJOR_AVAILABLE`): name it
+  as an exact version to move to it. All other checks apply.
+- `planProjectExtensionUpgrades` requests `latest-compatible` in `remote-cacheable` form (or
+  `format`) for every extension and returns, per extension, its step, whether it `upgrade`s, the
+  error codes in `blockedBy`, and `needsConfirmation` for an unconfirmed suggestion. A plan with a
+  blocked step cannot be applied, so plan again with `only` set to the extensions to apply.
 - Planning checks the candidate ID, API, blocks in use, execution mode, and the bytes at a new
   reference address. Declared dependencies and capabilities from a v2 distribution descriptor
   become part of the plan and result. Missing or cyclic dependencies block the entire plan.
