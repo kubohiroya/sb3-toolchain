@@ -11,6 +11,7 @@ import {
   type DistributionArtifact,
   type ExtensionDistribution,
 } from '@kubohiroya/turbowarp-extension-manifest/distribution';
+import {COMPOSITE_BUNDLE_LICENSE} from './bundle-header';
 import {indexNpmDistribution, readBounded} from './distribution-archive';
 export {lockPublishedExtension, validateExtensionArtifactLock} from './extension-artifact-lock';
 export type {ExtensionArtifactLock} from './extension-artifact-lock';
@@ -156,10 +157,13 @@ function validateBundle(distribution: ExtensionDistribution, bytes: Uint8Array) 
       throw new DistributionError('BUNDLE_MISMATCH', 'Duplicate TurboWarp bundle metadata');
     headers.set(key, value);
   }
+  // A composite bundle defers its License header to each member's notice; the descriptor's
+  // license, which must equal package.json's, is then the authority. ID and Name must still match.
+  const license = headers.get('License');
   if (
     headers.get('ID') !== distribution.id ||
     headers.get('Name') !== distribution.name ||
-    headers.get('License') !== distribution.license
+    (license !== distribution.license && license !== COMPOSITE_BUNDLE_LICENSE)
   ) {
     throw new DistributionError(
       'BUNDLE_MISMATCH',

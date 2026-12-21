@@ -341,6 +341,42 @@ describe('published extension resolution', () => {
     expect(new TextDecoder().decode(next.bytes)).toBe(bundle);
   });
 
+  it('accepts the composite License placeholder but still checks ID and Name', async () => {
+    const composite = (name: string, id: string, license: string) =>
+      [
+        `// Name: ${name}`,
+        `// ID: ${id}`,
+        `// License: ${license}`,
+        '//',
+        '// Bundled extensions:',
+        '// - Name: Other',
+        '//   ID: other',
+        '//   License: Apache-2.0',
+        '// extension',
+        '',
+      ].join('\n');
+    const placeholder = 'See the bundled extension notices below.';
+    const accepted = composite('Sample', 'sample', placeholder);
+    const resolved = await resolvePublishedExtension(
+      packageName + '@' + version,
+      npmFixture(accepted, false, accepted),
+    );
+    expect(resolved.distribution.license).toBe('MIT');
+    expect(new TextDecoder().decode(resolved.bytes)).toBe(accepted);
+    for (const rejected of [
+      composite('Sample', 'other', placeholder),
+      composite('Other', 'sample', placeholder),
+      composite('Sample', 'sample', 'Apache-2.0'),
+    ]) {
+      await expect(
+        resolvePublishedExtension(
+          packageName + '@' + version,
+          npmFixture(rejected, false, rejected),
+        ),
+      ).rejects.toMatchObject({code: 'BUNDLE_MISMATCH'});
+    }
+  });
+
   it('reports malformed npm tarball metadata before fetching an archive', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({

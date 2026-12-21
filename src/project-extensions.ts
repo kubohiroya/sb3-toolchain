@@ -218,7 +218,9 @@ export function suggestReferenceFromCode(
   const text = new TextDecoder('utf-8').decode(bytes.subarray(0, 4096));
   const headers = new Map<string, string>();
   for (const line of text.replace(/^\uFEFF/u, '').split(/\r?\n/u)) {
-    if (!line.startsWith('//')) break;
+    // A bare `//` ends the header, as in validateBundle: composite bundles follow it with
+    // a `// Bundled extensions:` list whose member `ID:` lines are not this header.
+    if (!/^\/\/\s*\S/u.test(line)) break;
     const match = /^\/\/\s*([A-Za-z]+):\s*(\S.*?)\s*$/u.exec(line);
     if (!match || !HEADER_KEYS.has(match[1]!)) continue;
     if (headers.has(match[1]!)) return undefined;
@@ -1078,6 +1080,12 @@ export interface ProjectExtensionUpgradeOptions extends ProjectExtensionPlanOpti
    * reference; an unconfirmed suggestion is shown, never used.
    */
   readonly confirmedSuggestions?: readonly string[] | undefined;
+  /**
+   * IDs whose wider execution mode or new capabilities the person confirmed. Only these are
+   * requested with `allowExecutionChange`; it is a request, not a grant: the host still asks its
+   * trust provider before it runs the new code.
+   */
+  readonly allowExecutionChange?: readonly string[] | undefined;
   /** Plan only these IDs, e.g. the ones the person left selected. Defaults to every extension. */
   readonly only?: readonly string[] | undefined;
 }
@@ -1094,6 +1102,11 @@ export interface ProjectExtensionUpgrade {
   readonly blockedBy: readonly ProjectExtensionDiagnosticCode[];
   /** A header suggestion exists that the person has not confirmed. */
   readonly needsConfirmation: boolean;
+  /**
+   * The step is blocked only until the person confirms its wider execution mode or new
+   * capabilities: plan again with this ID in `allowExecutionChange`.
+   */
+  readonly needsExecutionConfirmation: boolean;
 }
 
 export interface ProjectExtensionUpgradePlan {
@@ -1104,7 +1117,8 @@ export interface ProjectExtensionUpgradePlan {
 /**
  * Plan the newest compatible release (within `^installed`) of every extension the project uses,
  * for a one-click upgrade. Each extension is requested as `latest-compatible` in `format`; one whose source is
- * unknown names its header suggestion only if `confirmedSuggestions` lists it.
+ * unknown names its header suggestion only if `confirmedSuggestions` lists it, and one that would
+ * run unsandboxed or gain capabilities is requested so only if `allowExecutionChange` lists it.
  *
  * The result reports each extension's candidate or what blocks it. `applyProjectExtensionUpdate`
  * applies a plan only when nothing in it is blocked, so a host plans again with `only` set to
@@ -1116,6 +1130,7 @@ export async function planProjectExtensionUpgrades(
   {
     format = 'remote-cacheable',
     confirmedSuggestions = [],
+    allowExecutionChange = [],
     only,
     ...options
   }: ProjectExtensionUpgradeOptions = {},
@@ -1134,6 +1149,7 @@ export async function planProjectExtensionUpgrades(
       ...(suggestion && confirmedSuggestions.includes(extension.id)
         ? {reference: suggestion.reference}
         : {}),
+      ...(allowExecutionChange.includes(extension.id) ? {allowExecutionChange: true} : {}),
     });
   }
   const plan = await planProjectExtensionUpdate(archive, project, requests, options);
@@ -1141,6 +1157,11 @@ export async function planProjectExtensionUpgrades(
     const step = plan.steps.find((item) => item.id === current.id)!;
     const request = requests[current.id]!;
     const installed = installedVersionOf(current, request);
+    const blockedBy = [
+      ...new Set(
+        step.diagnostics.filter(({severity}) => severity === 'error').map(({code}) => code),
+      ),
+    ];
     return Object.freeze({
       id: current.id,
       current,
@@ -1151,13 +1172,12 @@ export async function planProjectExtensionUpgrades(
         step.to.version !== undefined &&
         installed !== undefined &&
         gt(step.to.version, installed),
-      blockedBy: Object.freeze([
-        ...new Set(
-          step.diagnostics.filter(({severity}) => severity === 'error').map(({code}) => code),
-        ),
-      ]),
+      blockedBy: Object.freeze(blockedBy),
       needsConfirmation:
         current.suggestedReference !== undefined && request.reference === undefined,
+      needsExecutionConfirmation:
+        !request.allowExecutionChange &&
+        blockedBy.some((code) => code === 'EXECUTION_WIDENED' || code === 'CAPABILITIES_CHANGED'),
     });
   });
   return Object.freeze({plan, upgrades: Object.freeze(upgrades)});

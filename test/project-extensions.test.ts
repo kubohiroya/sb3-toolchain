@@ -727,6 +727,39 @@ describe('latest compatible upgrades', () => {
     ).toBe(undefined);
   });
 
+  it('ends the header at a bare `//`, so a composite bundle still suggests its reference', () => {
+    // The shape `bundleHeader` writes: a bare `//`, then one `ID:` line per bundled member.
+    const composite = [
+      '// Name: Sample',
+      '// ID: sample',
+      '// By: Someone',
+      '// Version: 4.0.35',
+      '// Repository: https://github.com/outside-editor/sample',
+      `// Package: ${packageName}`,
+      '// License: See the bundled extension notices below.',
+      '//',
+      '// Bundled extensions:',
+      '// - Name: Sample',
+      '//   ID: sample',
+      '//   License: MPL-2.0',
+      '// - Name: Helper',
+      '//   ID: helper',
+      '//   License: MIT',
+      '(function () {})();',
+    ].join('\n');
+    expect(suggestReferenceFromCode(encode(composite), id)).toEqual({
+      reference: packageName,
+      version: '4.0.35',
+      package: packageName,
+      repository: 'https://github.com/outside-editor/sample',
+      basis: 'code-header',
+    });
+    // Nothing after the bare `//` belongs to the header, not even a matching ID.
+    expect(suggestReferenceFromCode(encode(`//\n// ID: sample\n${stampedHeader}\n`), id)).toBe(
+      undefined,
+    );
+  });
+
   it('lists the suggestion only for code of unknown source', async () => {
     const {archive, project} = stampedProject(stampedHeader);
     const [sample, other] = await listProjectExtensions(archive, project);
@@ -899,5 +932,47 @@ describe('latest compatible upgrades', () => {
     await expect(
       planProjectExtensionUpgrades(archive, project, {...ports(), only: ['missing']}),
     ).rejects.toMatchObject({code: 'NOT_USED'});
+  });
+
+  it('requests a wider execution mode only for the IDs the person confirmed', async () => {
+    const {archive, project} = stampedProject(stampedHeader);
+    const options = () => ({
+      ...listing(['1.2.0'], (version) => published(version, {execution: 'unsandboxed'})),
+      confirmedSuggestions: [id],
+      only: [id],
+    });
+    const asked = await planProjectExtensionUpgrades(archive, project, options());
+    expect(asked.upgrades[0]).toMatchObject({
+      upgrade: true,
+      blockedBy: ['EXECUTION_WIDENED'],
+      needsConfirmation: false,
+      needsExecutionConfirmation: true,
+    });
+    expect(asked.upgrades[0]!.request.allowExecutionChange).toBe(undefined);
+    // Confirming another ID does not widen this one.
+    const elsewhere = await planProjectExtensionUpgrades(archive, project, {
+      ...options(),
+      allowExecutionChange: ['other'],
+    });
+    expect(elsewhere.upgrades[0]!.blockedBy).toEqual(['EXECUTION_WIDENED']);
+
+    const allowed = await planProjectExtensionUpgrades(archive, project, {
+      ...options(),
+      allowExecutionChange: [id],
+    });
+    expect(allowed.upgrades[0]).toMatchObject({
+      upgrade: true,
+      blockedBy: [],
+      needsExecutionConfirmation: false,
+      request: {allowExecutionChange: true},
+      step: {to: {version: '1.2.0', execution: 'unsandboxed'}},
+    });
+    expect(
+      allowed.upgrades[0]!.step.diagnostics.find((item) => item.code === 'EXECUTION_WIDENED'),
+    ).toMatchObject({severity: 'warning'});
+    expect(allowed.plan.blocked).toBe(false);
+    const result = await applyProjectExtensionUpdate(archive, project, allowed.plan, options());
+    const [sample] = await listProjectExtensions(result.archive, result.project);
+    expect(sample).toMatchObject({version: '1.2.0', execution: 'unsandboxed'});
   });
 });
