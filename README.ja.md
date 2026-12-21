@@ -83,7 +83,7 @@ sb3-toolchain extensions update-sb3 project.sb3 --output updated.sb3 \
 | オプション                                                               | 意味                                                                                                                                |
 | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `--output OUTPUT.sb3` / `--dry-run`                                      | どちらか一方だけ指定する。別のファイルに書き出すか、計画を表示するだけにする                                                        |
-| `--version ID=latest\|X.Y.Z`                                             | 記録された提供元、または `--reference` から、現在の安定版または正確な版へ移す                                                       |
+| `--version ID=latest\|latest-compatible\|X.Y.Z`                          | 記録された提供元、または `--reference` から、現在の安定版、互換な更新である場合だけの現在の安定版、または正確な版へ移す             |
 | `--format ID=FORMAT`                                                     | 保存形式を `remote-non-cacheable`・`remote-cacheable`・`embedded-file`・`embedded-data` のどれかに変える。バイト列と SHA-256 は同じ |
 | `--reference ID=REFERENCE`                                               | 提供元を指定する。`npm-package@version\|tag`、GitHub Release のタグ URL、リポジトリ URL                                             |
 | `--url ID=URL`                                                           | 参照形式で記録するアドレス                                                                                                          |
@@ -219,6 +219,7 @@ import {
   applyProjectExtensionUpdate,
   listProjectExtensions,
   planProjectExtensionUpdate,
+  planProjectExtensionUpgrades,
 } from '@kubohiroya/sb3-toolchain/project-extensions';
 
 const extensions = await listProjectExtensions(archive, project);
@@ -228,10 +229,25 @@ const plan = await planProjectExtensionUpdate(archive, project, {
 if (!plan.blocked) {
   const result = await applyProjectExtensionUpdate(archive, project, plan); // 新しいアーカイブと作品
 }
+
+// Upgrade every extension to its latest compatible release, loaded by the Extension Loader.
+const {upgrades} = await planProjectExtensionUpgrades(archive, project, {
+  confirmedSuggestions: ['myextension'], // header suggestions the person confirmed
+});
+const ready = upgrades
+  .filter((item) => item.upgrade && !item.blockedBy.length)
+  .map((item) => item.id);
+const selected = await planProjectExtensionUpgrades(archive, project, {
+  confirmedSuggestions: ['myextension'],
+  only: ready,
+});
 ```
 
 - 取得元が分かるのは、同じバイト列に対する SB3 自身の拡張 lock（`tw-plus/extension-locks.json`）か、呼び出し側が渡す `reference` があるときだけです。それ以外は `unknown` で、ID・名前・URL からパッケージを断定せず、拡張の JavaScript も評価しません。
 - `latest` は現在の安定版です。`latest` やタグがプレリリースを指したときは、`allowPrerelease` が無ければその変更を止めます。版を明示したプレリリースは明示の指定として扱います。
+- 取得元が分からないコードについて、`suggestedReference` は埋め込まれたコード冒頭のコメント（`// ID:`、`// Version:`、`// Repository: https://github.com/OWNER/REPO`、`// Package: NPM名`）をテキストとして読み、そのコードが名乗るパッケージまたはリポジトリを示します。コメントの ID が作品の拡張 ID と一致するときだけです。これは候補にすぎず、呼び出し側が `reference` として渡し返したときだけ参照として扱い、得られた候補は他の参照と同じく検証します。
+- `latest-compatible` は、現在の安定版がインストール済みの版を置き換えられる場合だけ採用します。候補の配布記述子に `replaces`（semver の範囲）があればその範囲がインストール済みの版を含むこと、無ければ候補が `^インストール済みの版` に入ることが条件です。インストール済みの版は Plus Manifest か lock、または確認済みの候補のコメントの版から得ます。分からなければ `INSTALLED_VERSION_UNKNOWN` で止めます。互換でない版は `INCOMPATIBLE_RELEASE`、インストール済みの方が新しければそのまま残します（`NEWER_INSTALLED`）。他の検査はすべて従来どおり行います。
+- `planProjectExtensionUpgrades` は、すべての拡張について `latest-compatible` と `remote-cacheable` 形式（または `format`）を求め、拡張ごとの計画、更新になるか（`upgrade`）、止める理由のエラーコード（`blockedBy`）、未確認の候補があるか（`needsConfirmation`）を返します。止められた拡張を含む計画は適用できないため、適用する拡張を `only` に指定して計画し直します。
 - 候補の ID、API、作品が使うブロック、実行モード、リモート参照が返すバイト列を検査します。配布記述子 v2 の依存拡張と実行能力は、更新後の計画と作品に反映します。依存先が不足する場合は作品に追加するか、作品に同梱済みの拡張を同じ計画で Plus Manifest に記録します。依存先の不足・循環がある計画は適用できません。
 - 能力の追加やサンドボックス外の実行を要求するには、`allowExecutionChange`（CLI では `--allow-execution-change`）を指定します。実行許可はホストが別途確認します。旧版の記述子から依存先と実行能力を確認できない場合は警告し、作品にその情報が記録済みならコードの更新を止めます。
 - 形式だけの変更は `@kubohiroya/turbowarp-sb3-save-format/extension-format` を使い、同じバイト列と SHA-256 を保ちます。版の変更はコードと lock を置き換え、具体的な版・URL・SHA-256 を記録します。

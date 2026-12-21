@@ -290,7 +290,7 @@ export function usage() {
   sb3-toolchain extensions digests INPUT.sb3 [INPUT.sb3 ...] [--json]
   sb3-toolchain extensions replace-sb3 INPUT.sb3 [--from DONOR.sb3] --output OUTPUT.sb3 [--yes]
   sb3-toolchain extensions list-sb3 INPUT.sb3 [--json]
-  sb3-toolchain extensions update-sb3 INPUT.sb3 (--output OUTPUT.sb3 | --dry-run) [--version ID=latest|X.Y.Z ...] [--format ID=FORMAT ...] [--reference ID=REFERENCE ...] [--url ID=URL ...] [--allow-prerelease] [--allow-breaking-api] [--allow-execution-change] [--json] [--yes]
+  sb3-toolchain extensions update-sb3 INPUT.sb3 (--output OUTPUT.sb3 | --dry-run) [--version ID=latest|latest-compatible|X.Y.Z ...] [--format ID=FORMAT ...] [--reference ID=REFERENCE ...] [--url ID=URL ...] [--allow-prerelease] [--allow-breaking-api] [--allow-execution-change] [--json] [--yes]
   sb3-toolchain extensions status SOURCE_DIR
   sb3-toolchain extensions sync SOURCE_DIR [--yes]
   sb3-toolchain extensions update SOURCE_DIR [EXTENSION_ID] [--migrate-id NEW_ID] [--artifact PATH] [--api-manifest-artifact PATH] [--allow-breaking-api --yes]
@@ -336,11 +336,15 @@ Extension digests:
 Project extension updates:
   extensions list-sb3 lists every extension the SB3 uses with its form, SHA-256, version and
   source. A source is known only from the SB3's own extension lock for the same bytes;
-  otherwise it is reported as unknown, never guessed from an ID or a name.
+  otherwise it is reported as unknown, never guessed from an ID or a name. For unknown code whose
+  own comment header names its ID, Version, Repository or Package, the header's reference is
+  shown as a suggestion; pass it with --reference to use it.
   extensions update-sb3 changes the version and/or the stored form (remote-non-cacheable,
   remote-cacheable, embedded-file, embedded-data) of the named extensions only. --version
-  resolves latest (the current stable release) or an exact version from the recorded source
-  or from --reference (npm-package@version|tag, a GitHub Release tag URL or repository URL).
+  resolves latest (the current stable release), latest-compatible (the current stable release
+  only if its descriptor's replaces range, by default ^installed, covers the installed version)
+  or an exact version from the recorded source or from --reference (npm-package@version|tag, a
+  GitHub Release tag URL or repository URL).
   A form change keeps the same bytes and SHA-256. Each candidate's ID, API, the blocks the
   project uses, the declared runtime requirements and the reference address are checked first.
   A missing or cyclic dependency blocks the whole update. An older publication without a
@@ -925,6 +929,12 @@ function formatProjectExtension(extension: ProjectExtension): string[] {
         : extension.source.kind;
   return [
     `${extension.id}\t${extension.format}\tversion=${extension.version ?? 'unknown'}\tsource=${source}\tsha256=${extension.sha256}`,
+    ...(extension.suggestedReference
+      ? [
+          `  suggested --reference ${extension.id}=${extension.suggestedReference.reference}` +
+            ` (header version=${extension.suggestedReference.version ?? 'unknown'})`,
+        ]
+      : []),
     ...extension.diagnostics.map((item) => `  ${item.severity} ${item.code}: ${item.message}`),
   ];
 }
