@@ -73,6 +73,12 @@ export interface ExtensionBundleConfiguration {
   recoveryCapsule?: boolean;
   sandboxedNotice?: Record<string, string>;
   blockEditorRegistrations?: boolean;
+  /**
+   * Gives the bundle a `dispose()` that ends every member, also those without one: it takes back the block editor
+   * registrations and the VM and runtime event listeners the members added. Off by default; the generated source is
+   * then unchanged.
+   */
+  memberCleanup?: boolean;
   buildMode?: 'classic' | 'module';
   sharedDependencies?: Record<string, string>;
   /**

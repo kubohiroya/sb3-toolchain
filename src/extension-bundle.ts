@@ -303,6 +303,11 @@ export function validateExtensionBundleConfigurations(
       `Extension bundle ${id} blockEditorRegistrations must be a boolean when present.`,
     );
     const blockEditorRegistrations = bundle.blockEditorRegistrations;
+    assert(
+      bundle.memberCleanup === undefined || typeof bundle.memberCleanup === 'boolean',
+      `Extension bundle ${id} memberCleanup must be a boolean when present.`,
+    );
+    const memberCleanup = bundle.memberCleanup;
     const capsuleFlag = bundle.recoveryCapsule;
     const sandboxedNotice =
       bundle.sandboxedNotice === undefined
@@ -351,6 +356,7 @@ export function validateExtensionBundleConfigurations(
       ...(capsuleFlag === undefined ? {} : {recoveryCapsule: capsuleFlag}),
       ...(sandboxedNotice === undefined ? {} : {sandboxedNotice}),
       ...(blockEditorRegistrations === undefined ? {} : {blockEditorRegistrations}),
+      ...(memberCleanup === undefined ? {} : {memberCleanup}),
     };
   });
 }
@@ -585,11 +591,117 @@ ${
 }`;
 }
 
+/**
+ * The generated code that keeps what the members add to the host and takes it back in dispose().
+ *
+ * Extension loaders dispose an extension before every project load. A member that cannot end itself
+ * would go on listening to the runtime and holding its block editors, and act again in the next
+ * project. The bundle already stands between its members and the host, so it can end them all.
+ */
+function memberCleanupSource(): string {
+  return `  /** What the members added to the host, taken back by dispose(). */
+  const memberCleanup = (() => {
+    const removers = new Set();
+    const listeners = new Set();
+    let disposal = null;
+    const attempt = (run) => {
+      try {
+        run();
+      } catch (error) {
+        console.error('[' + BUNDLE_ID + '] A bundle member could not be cleaned up.', error);
+      }
+    };
+    // Empty proxy targets allow the real host to freeze its API properties.
+    const blockEditors = (api) => api && new Proxy({}, {
+      has: (_target, property) => property in api,
+      get(_target, property) {
+        const value = Reflect.get(api, property, api);
+        if (typeof value !== 'function') return value;
+        if (!String(property).startsWith('register')) return value.bind(api);
+        return (...args) => {
+          if (disposal) return () => {};
+          const remove = value.apply(api, args);
+          if (typeof remove !== 'function') return remove;
+          const removeOnce = (...removeArgs) => {
+            if (!removers.delete(removeOnce)) return undefined;
+            return remove(...removeArgs);
+          };
+          removers.add(removeOnce);
+          return removeOnce;
+        };
+      },
+    });
+    const gui = (baseGui) => {
+      if (!baseGui) return baseGui;
+      const editors = blockEditors(baseGui.blockEditors);
+      return new Proxy({}, {
+        has: (_target, property) => property in baseGui,
+        get: (_target, property) =>
+          property === 'blockEditors' ? editors : Reflect.get(baseGui, property, baseGui),
+      });
+    };
+    /** A method of the VM or its runtime, keeping the event listeners added through it. */
+    const hostMethod = (emitter, property, method) => {
+      if (['on', 'once', 'addListener', 'prependListener', 'prependOnceListener'].includes(property)) {
+        return (event, listener) => {
+          if (disposal) return emitter;
+          const result = method.call(emitter, event, listener);
+          listeners.add({emitter, event, listener});
+          return result;
+        };
+      }
+      if (['off', 'removeListener'].includes(property)) {
+        return (event, listener) => {
+          for (const entry of [...listeners].reverse()) {
+            if (entry.emitter !== emitter || entry.event !== event || entry.listener !== listener) continue;
+            listeners.delete(entry);
+            break;
+          }
+          return method.call(emitter, event, listener);
+        };
+      }
+      return method.bind(emitter);
+    };
+    const run = async (members) => {
+      const ended = members.map((member) => {
+        try {
+          return Promise.resolve(member.dispose?.());
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      });
+      // A member without a dispose() cleans up when its runtime ends. For the members that is now:
+      // they will not hear the runtime's own event.
+      for (const entry of [...listeners]) {
+        if (entry.event === 'RUNTIME_DISPOSED' && listeners.has(entry)) attempt(() => entry.listener());
+      }
+      for (const {emitter, event, listener} of listeners) attempt(() => emitter.removeListener(event, listener));
+      listeners.clear();
+      for (const remove of [...removers].reverse()) attempt(remove);
+      // The next project does not depend on how the old members ended.
+      for (const result of await Promise.allSettled(ended)) {
+        if (result.status === 'rejected') attempt(() => { throw result.reason; });
+      }
+    };
+    const dispose = (members) => {
+      if (!disposal) {
+        let finish;
+        disposal = new Promise((resolve) => { finish = resolve; });
+        finish(run(members));
+      }
+      return disposal;
+    };
+    return {dispose, gui, hostMethod};
+  })();
+
+`;
+}
+
 /** Editor callbacks and disposers stay owned by the GUI; only registration identities change. */
-function blockEditorBridgeSource(): string {
+function blockEditorBridgeSource(baseGui: string): string {
   return `
   const createComponentGui = (componentId) => {
-    const baseGui = Scratch.gui;
+    const baseGui = ${baseGui};
     const api = baseGui && baseGui.blockEditors;
     if (!api || api.apiVersion !== 1) return baseGui;
     const registrations = new Set(['registerSchema', 'registerSchemaBundle', 'registerSourceEditor', 'registerFixedInputEditor']);
@@ -667,6 +779,18 @@ export function createStaticExtensionBundle(
   // instead of the bundle's. With neither, the generated source stays byte for byte as before.
   const memberGroups = bundle.paletteGroups === 'members';
   const memberColors = bundle.memberColors === 'member';
+  // With member cleanup, the bundle ends every member; without it, the source stays byte for byte as before.
+  const memberCleanup = bundle.memberCleanup === true;
+  const baseGui = memberCleanup ? 'memberCleanup.gui(Scratch.gui)' : 'Scratch.gui';
+  const hostMethod = memberCleanup
+    ? 'memberCleanup.hostMethod(target, property, value)'
+    : 'value.bind(target)';
+  const componentGui =
+    bundle.blockEditorRegistrations === true
+      ? 'createComponentGui(componentId)'
+      : memberCleanup
+        ? baseGui
+        : null;
   const push = memberGroups || memberColors ? 'pushBlock' : 'result.blocks.push';
   const memberColorsSource = memberColors
     ? `
@@ -824,8 +948,8 @@ ${
 
   installAllStorageAliases();
 
-${bundle.blockEditorRegistrations === true ? blockEditorBridgeSource() : ''}  const createComponentScratch = (componentId, register) => {
-${bundle.blockEditorRegistrations === true ? '    const gui = createComponentGui(componentId);\n' : ''}    const baseRuntime = Scratch.vm && Scratch.vm.runtime;
+${memberCleanup ? memberCleanupSource() : ''}${bundle.blockEditorRegistrations === true ? blockEditorBridgeSource(baseGui) : ''}  const createComponentScratch = (componentId, register) => {
+${componentGui ? `    const gui = ${componentGui};\n` : ''}    const baseRuntime = Scratch.vm && Scratch.vm.runtime;
     const runtime = baseRuntime && new Proxy(baseRuntime, {
       get(target, property) {
         if (property === 'startHats') {
@@ -835,7 +959,7 @@ ${bundle.blockEditorRegistrations === true ? '    const gui = createComponentGui
           return (opcode, ...args) => target.getOpcodeFunction(rewriteBundleOpcode(opcode), ...args);
         }
         const value = Reflect.get(target, property, target);
-        return typeof value === 'function' ? value.bind(target) : value;
+        return typeof value === 'function' ? ${hostMethod} : value;
       },
     });
     const baseVm = Scratch.vm;
@@ -843,7 +967,7 @@ ${bundle.blockEditorRegistrations === true ? '    const gui = createComponentGui
       get(target, property) {
         if (property === 'runtime') return runtime;
         const value = Reflect.get(target, property, target);
-        return typeof value === 'function' ? value.bind(target) : value;
+        return typeof value === 'function' ? ${hostMethod} : value;
       },
     });
     const extensions = Object.create(Scratch.extensions);
@@ -851,7 +975,7 @@ ${bundle.blockEditorRegistrations === true ? '    const gui = createComponentGui
     return new Proxy(Scratch, {
       get(target, property) {
         if (property === 'extensions') return extensions;
-${bundle.blockEditorRegistrations === true ? "        if (property === 'gui') return gui;\n" : ''}        if (property === 'vm') return vm;
+${componentGui ? "        if (property === 'gui') return gui;\n" : ''}        if (property === 'vm') return vm;
         return Reflect.get(target, property, target);
       },
     });
@@ -891,22 +1015,33 @@ ${
 `
 }
 ${
-  moduleBindings
+  memberCleanup
     ? `  try {\n${loaders}\n  } catch (error) {
+    memberCleanup.dispose([...components.values()].reverse());
+    throw error;
+  }`
+    : moduleBindings
+      ? `  try {\n${loaders}\n  } catch (error) {
     for (const component of [...components.values()].reverse()) {
       try {Promise.resolve(component.dispose?.()).catch(() => {});} catch (_cleanupError) { /* Preserve the activation error. */ }
     }
     throw error;
   }`
-    : loaders
+      : loaders
 }
   class StaticExtensionBundle {
     constructor() {
       this.delegates = new Map();
     }
 ${
-  moduleBindings
+  memberCleanup
     ? `
+    dispose() {
+      return memberCleanup.dispose([...components.values()].reverse());
+    }
+`
+    : moduleBindings
+      ? `
     dispose() {
       if (!this.disposal) this.disposal = (async () => {
         const results = await Promise.allSettled([...components.values()].reverse().map(component => Promise.resolve().then(() => component.dispose?.())));
@@ -916,7 +1051,7 @@ ${
       return this.disposal;
     }
 `
-    : ''
+      : ''
 }
 
     addDelegate(name, component, originalName) {
