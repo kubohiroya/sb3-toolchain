@@ -77,6 +77,24 @@ test('uses one browser yaml graph, evaluates each module and each factory once, 
   expect([...loaded.context.__disposed].sort()).toEqual(['alpha', 'beta']);
 });
 
+test('member cleanup also ends the members of a module bundle, once each', async () => {
+  const f = await fixture();
+  Object.assign(f.manifest.extensionBundles[0], {memberCleanup: true});
+  await f.save();
+  const built = await createDeterministicSb3(f.sourceDirectory);
+  const loaded = moduleVm(
+    JSON.parse((await readFile(path.join(f.sourceDirectory, 'project.source.json'))).toString()),
+  );
+  vm.runInContext(built.bundlePlans[0].contents.toString(), loaded.context);
+  const extension = loaded.registered[0];
+  extension.getInfo();
+  const registered = loaded.sourceEditors.length + loaded.fixedEditors.length;
+  await extension.dispose();
+  await extension.dispose();
+  expect([...loaded.context.__disposed].sort()).toEqual(['alpha', 'beta']);
+  expect(loaded.removed).toHaveLength(registered);
+});
+
 test('short-circuits a required sandbox before module evaluation or factory initialization', async () => {
   const f = await fixture('required');
   probe.enabled = true;
