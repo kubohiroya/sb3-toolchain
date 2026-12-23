@@ -47,7 +47,7 @@ GitHub の ref は commit に固定してから Git tree を読む。各 blob �
 
 ローカル開発では Desktop が許可したディレクトリ handle から安定した `ReadonlyMap<string, Uint8Array>` を作り、同じビルド API に渡す。この API はディレクトリの許可や watch を代行しない。パスや開発セッション承認を receipt に保存せず、ローカル入力は `local-snapshot` と内容の SHA-256 で識別する。ホストの非公開セッション ID は別に管理する。
 
-対応 profile は Manifest 0.9.1 の `turbowarp-typescript-v1`。依存は `none` で、ソース内の静的な相対 import のみを解決する。未対応の外部依存、dynamic import、CommonJS、tsconfig、追加の profile field は任意コード実行への fallback を行わず診断する。package scripts、install／prepare／postinstall、Vite config、ソースのトップレベルコードはビルド中に実行しない。ホストの Rolldown 1.3.4 を使用し、receipt にホスト lockfile 由来の compiler archive integrity を記録する。これはインストール済み compiler 全ファイルの再検証結果ではない。
+対応 profile は Manifest 0.9.1 の `turbowarp-typescript-v1`。依存は `none` で、ソース内の静的な相対 import のみを解決する。未対応の外部依存、dynamic import、CommonJS、tsconfig、追加の profile field は任意コード実行への fallback を行わず診断する。package scripts、install／prepare／postinstall、Vite config、ソースのトップレベルコードはビルド中に実行しない。ホストの Rolldown 1.5.1 を使用し、receipt にホスト lockfile 由来の compiler archive integrity を記録する。これはインストール済み compiler 全ファイルの再検証結果ではない。
 
 `runStandardExtensionBuild` は環境変数を限定した専用子プロセスで動作する。入力・出力上限、JS heap 上限、最大 120 秒の deadline、AbortSignal に対応し、失敗時はプロセス終了と作業用ディレクトリの削除を待ってから reject する。出力はメモリ／pipe 上にあり、完成候補を部分返却しない。`buildStandardExtension` は同じ固定 recipe の低水準 API で、詳細な compiler 診断を呼び出し側へ返す。低水準 API の signal は協調的な中断であり、強制停止には子プロセス API を使う。
 
