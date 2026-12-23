@@ -10,8 +10,6 @@ name: Release
 #   Environment           (empty)
 on:
   push:
-    branches: [main]
-    paths: ['.github/workflows/release.yml']
     tags:
       - 'v*'
 
@@ -20,22 +18,15 @@ permissions:
   id-token: write
 
 concurrency:
-  group: release-${{ github.ref_type == 'tag' && github.ref_name || 'v0.39.0' }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   release:
-    # Only this transition on main may publish the already reviewed 0.39.0 commit.
-    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && github.event.before == '7f7b58cae17283d292a2c0ced719de25edccc2b7')
-    env:
-      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.39.0' }}
-      RELEASE_SHA: ${{ github.ref_type == 'tag' && github.sha || '7f7b58cae17283d292a2c0ced719de25edccc2b7' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
-        with:
-          ref: ${{ env.RELEASE_SHA }}
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
@@ -49,8 +40,8 @@ jobs:
       - name: Check the tag names the package version
         run: |
           version="$(node -p "require('./package.json').version")"
-          if [ "${RELEASE_TAG#v}" != "$version" ]; then
-            echo "::error::Tag $RELEASE_TAG does not name package.json version $version."
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not name package.json version $version."
             exit 1
           fi
       - name: Pack the npm archive
@@ -60,9 +51,6 @@ jobs:
           npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/npm" > "$RUNNER_TEMP/pack.json"
           file="$(node -p "const r = require(process.env.RUNNER_TEMP + '/pack.json'); (Array.isArray(r) ? r[0] : Object.values(r)[0]).filename")"
           echo "file=$RUNNER_TEMP/npm/$file" >> "$GITHUB_OUTPUT"
-      - name: Tag the checked release commit without overwriting any existing tag
-        if: github.ref == 'refs/heads/main'
-        run: git push origin "HEAD:refs/tags/$RELEASE_TAG"
       - name: Attach to the GitHub Release
         # An attachment that already exists must be byte-identical: a release driver may have
         # uploaded its locally verified archive first, and a differing CI build stops here,
@@ -72,7 +60,7 @@ jobs:
           NPM_ARCHIVE: ${{ steps.pack.outputs.file }}
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
+          tag="$GITHUB_REF_NAME"
           name="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
           if ! gh release view "$tag" > /dev/null 2>&1; then
