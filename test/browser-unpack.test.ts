@@ -125,3 +125,70 @@ test('opens a Git checkout with no asset or extension directories', async () => 
     await rm(root, {force: true, recursive: true});
   }
 });
+
+const pinned = {
+  id: 'exampleExtension',
+  execution: 'unsandboxed',
+  source: {
+    type: 'remote-cacheable',
+    url: 'https://cdn.jsdelivr.net/npm/@example/tool@1.2.3/dist/runtime.js',
+  },
+  sha256: 'ab'.repeat(32),
+};
+const remoteProject = {
+  ...project,
+  extensions: [pinned.id],
+  extensionURLs: {},
+  turboWarpPlus: {schemaVersion: 1, extensions: [pinned]},
+};
+const remoteArchive = (data: unknown) =>
+  zipSync({...entries, 'project.json': strToU8(JSON.stringify(data))});
+
+test('preserves a pinned remote reference and checks it again in the project folder', () => {
+  const {files, warnings} = unpackSb3(remoteArchive(remoteProject));
+  expect(warnings).toEqual([]);
+  expect(JSON.parse(strFromU8(files.get('project.source.json')!))).toEqual(remoteProject);
+  expect([...files.keys()].some((name) => name.startsWith('extensions/'))).toBe(false);
+  validateSourceFiles(files);
+  files.set(
+    'project.source.json',
+    strToU8(JSON.stringify({...remoteProject, extensions: ['other']})),
+  );
+  expect(() => validateSourceFiles(files)).toThrow(
+    expect.objectContaining({code: 'unsupported-project'}),
+  );
+});
+
+test('rejects unsupported Plus carriers, inconsistent pins and alternate script URLs', () => {
+  const manifest = (extensions: unknown[]) => ({
+    ...remoteProject,
+    turboWarpPlus: {schemaVersion: 1, extensions},
+  });
+  const withUrl = (url: string) => manifest([{...pinned, source: {...pinned.source, url}}]);
+  for (const bad of [
+    manifest([]),
+    manifest([pinned, pinned]),
+    manifest([{...pinned, sha256: ''}]),
+    manifest([{...pinned, sha256: 'ZZ'.repeat(32)}]),
+    manifest([{...pinned, source: {type: 'embedded-data'}}]),
+    manifest([{...pinned, source: {type: 'embedded-file', path: 'extensions/test.js'}}]),
+    manifest([{...pinned, source: {...pinned.source, type: 'remote-non-cacheable'}}]),
+    manifest([{...pinned, version: '1.2.4'}]),
+    manifest([{...pinned, dependencies: ['missing']}]),
+    {...remoteProject, extensionURLs: {[pinned.id]: pinned.source.url}},
+    {...remoteProject, turboWarpPlus: {...remoteProject.turboWarpPlus, schemaVersion: 2}},
+    {...remoteProject, extensions: [pinned.id, 'other']},
+    ...['latest', '^1.2.3', '1.2', 'v1.2.3'].map((v) =>
+      withUrl(pinned.source.url.replace('1.2.3', v)),
+    ),
+    ...['?version=1', '#a', '/../../test.js', '/%2e%2e/other.js'].map((s) =>
+      withUrl(pinned.source.url + s),
+    ),
+    withUrl(pinned.source.url.replace('cdn.jsdelivr.net', 'cdn.jsdelivr.net.invalid')),
+    withUrl(pinned.source.url.replace('https:', 'http:')),
+  ]) {
+    expect(() => unpackSb3(remoteArchive(bad))).toThrow(
+      expect.objectContaining({code: 'unsupported-project'}),
+    );
+  }
+});

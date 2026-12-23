@@ -309,7 +309,7 @@ const published = await recordPublishedSb3ReleaseSnapshot(
 
 同じ入口のブロックパレットの関数（`resolveBlockPaletteReferences`・`applyBlockPaletteComments`・`extractBlockPalette`・`hasBlockPaletteSettings`）は、今は書かない[展開ソース形式 v2](docs/ja/source-format-v2.md)の作品フォルダを扱うために残しています。
 
-参照のないハッシュ名の素材と ZIP のディレクトリエントリーは、警告を返して除外します。Plus 拡張マニフェストと参照のない添付ファイルは、対応する作品フォルダで開けないため `Sb3SourceError` の `unsupported-project` として報告します。画像・音声・フォントの参照と内容、埋め込み拡張のファイル構成を確認します。バンドルのビルドと管理対象拡張の完全な検査には CLI の `check` と `build` を使えます。
+参照のないハッシュ名の素材と ZIP のディレクトリエントリーは、警告を返して除外します。Plus 拡張は、空でないスキーマ v1 で jsDelivr の npm 版を固定した `remote-cacheable` の JavaScript 参照のみ保持します。ローダーの検査で SHA-256 の指定を確認し、作品と宣言の拡張 ID が一致し、別の拡張 URL がないことを求めます。展開時にはコードを取得せず、実行も許可しません。読み込み時の実体のハッシュ照合は引き続き必要です。他の宣言や未対応の添付ファイルは `unsupported-project` で拒否します。画像・音声・フォントの参照と内容、埋め込み拡張のファイル構成を確認します。バンドルのビルドと管理対象拡張の完全な検査には CLI の `check` と `build` を使えます。
 
 ## ドキュメント
 

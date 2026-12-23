@@ -349,7 +349,7 @@ const published = await recordPublishedSb3ReleaseSnapshot(
 
 The block palette functions of the same entry (`resolveBlockPaletteReferences`, `applyBlockPaletteComments`, `extractBlockPalette`, `hasBlockPaletteSettings`) remain for folders in [source format v2](docs/source-format-v2.md), which is no longer written.
 
-The browser API reports and omits unreferenced assets with hash-based filenames and directory entries. It rejects Plus extension manifests and unsupported attachments with the `Sb3SourceError` code `unsupported-project`. Validation checks image, sound and font references and bytes, and the layout of embedded extensions. Use the CLI `check` and `build` commands for bundle builds and full managed-extension validation.
+The browser API reports and omits unreferenced assets with hash-based filenames and directory entries. It preserves nonempty schema v1 Plus manifests with only `remote-cacheable` JavaScript files from exact jsDelivr npm versions. The loader validates the manifest, including the SHA-256 pins. Project and manifest IDs must match and no other extension URLs may be present. This offline check neither fetches code nor authorizes its execution. The host must still verify the fetched bytes against the pin before loading. Other Plus manifests and unsupported attachments raise `unsupported-project`. Validation checks image, sound and font references and bytes, and the layout of embedded extensions. Use the CLI `check` and `build` commands for bundle builds and full managed-extension validation.
 
 ## Documentation
 

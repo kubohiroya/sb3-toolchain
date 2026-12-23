@@ -2,7 +2,10 @@
 
 import {md5} from '@noble/hashes/legacy.js';
 import {bytesToHex} from '@noble/hashes/utils.js';
+import {validateManifest} from '@kubohiroya/turbowarp-extension-loader';
+import {NPM_PACKAGE} from '@kubohiroya/turbowarp-extension-manifest/distribution';
 import {strFromU8} from 'fflate';
+import {valid} from 'semver';
 
 import {actorStateDirectory, resolveActorStates} from './actor-states';
 import {validateArchiveEntryName} from './archive';
@@ -85,12 +88,67 @@ const archiveLimits = {
   maxEntries: 20_000,
 };
 
+// This is an offline storage check. Never fetch or approve an extension here.
+// The loader must still verify its bytes against the original SHA-256 before execution.
+function validateRemoteReferences(project: ProjectJson) {
+  const raw = project.turboWarpPlus;
+  const manifest = validateManifest(raw);
+  assert(
+    isObject(raw) &&
+      Array.isArray(raw.extensions) &&
+      manifest.schemaVersion === 1 &&
+      manifest.extensions.length > 0,
+    'Expected a nonempty schema v1 manifest.',
+  );
+  assert(
+    project.extensionURLs === undefined ||
+      (isObject(project.extensionURLs) && Object.keys(project.extensionURLs).length === 0),
+    'Cannot mix Plus references and extensionURLs.',
+  );
+  const ids = new Set(manifest.extensions.map(({id}) => id));
+  assert(
+    Array.isArray(project.extensions) &&
+      project.extensions.length === ids.size &&
+      project.extensions.every((id) => typeof id === 'string' && ids.delete(id)),
+    'Project and manifest extension IDs must match.',
+  );
+
+  // The loader normalizes URLs and orders dependencies. Check the original spelling,
+  // too, so a dot segment or encoded traversal cannot change the package or version.
+  for (const spec of raw.extensions) {
+    assert(
+      isObject(spec) &&
+        isObject(spec.source) &&
+        spec.source.type === 'remote-cacheable' &&
+        typeof spec.source.url === 'string',
+      'Expected a remote-cacheable source.',
+    );
+    const match =
+      /^https:\/\/cdn\.jsdelivr\.net\/npm\/((?:@[^/]+\/)?[^/@]+)@([^/]+)\/(.+\.js)$/u.exec(
+        spec.source.url,
+      );
+    assert(
+      match &&
+        NPM_PACKAGE.test(match[1]) &&
+        valid(match[2]) === match[2] &&
+        (spec.version === undefined || spec.version === match[2]) &&
+        match[3].split('/').every((part) => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/u.test(part)),
+      'Expected a canonical jsDelivr npm script URL pinned to an exact version.',
+    );
+  }
+}
+
 function validateEditorProject(project: ProjectJson) {
   if (project.turboWarpPlus !== undefined) {
-    throw new Sb3SourceError(
-      'unsupported-project',
-      'Plus extension manifests are not supported in project folders.',
-    );
+    try {
+      validateRemoteReferences(project);
+    } catch (cause) {
+      throw new Sb3SourceError(
+        'unsupported-project',
+        `Unsupported Plus manifest: ${errorMessage(cause)}`,
+        {cause},
+      );
+    }
   }
   assert(Array.isArray(project.targets), 'Missing project targets.');
   const targetNames = new Set<string>();
