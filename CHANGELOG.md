@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.1 - 2026-12-23
+
+- ci: restore tag-driven release workflow after 0.39.0
+- ci: publish reviewed 0.39.0 once via the existing trusted publisher
+
 ## 0.39.0 - 2026-12-23
 
 - ブラウザー版の作品フォルダで、固定版の jsDelivr URL と SHA-256 を指定した Plus 拡張の宣言を検証して保持するようにした (#149)。
