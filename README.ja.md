@@ -38,7 +38,7 @@ Scratch 3およびTurboWarpの`.sb3`プロジェクトを、Gitで差分を確�
 再現可能なインストールのため、検証済みのnpmバージョンを固定します。
 
 ```bash
-pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.39.1
+pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.40.0
 ```
 
 ## クイックスタート
@@ -309,7 +309,7 @@ const published = await recordPublishedSb3ReleaseSnapshot(
 
 同じ入口のブロックパレットの関数（`resolveBlockPaletteReferences`・`applyBlockPaletteComments`・`extractBlockPalette`・`hasBlockPaletteSettings`）は、今は書かない[展開ソース形式 v2](docs/ja/source-format-v2.md)の作品フォルダを扱うために残しています。
 
-参照のないハッシュ名の素材と ZIP のディレクトリエントリーは、警告を返して除外します。Plus 拡張は、空でないスキーマ v1 で jsDelivr の npm 版を固定した `remote-cacheable` の JavaScript 参照のみ保持します。ローダーの検査で SHA-256 の指定を確認し、作品と宣言の拡張 ID が一致し、別の拡張 URL がないことを求めます。展開時にはコードを取得せず、実行も許可しません。読み込み時の実体のハッシュ照合は引き続き必要です。他の宣言や未対応の添付ファイルは `unsupported-project` で拒否します。画像・音声・フォントの参照と内容、埋め込み拡張のファイル構成を確認します。バンドルのビルドと管理対象拡張の完全な検査には CLI の `check` と `build` を使えます。
+参照のないハッシュ名の素材と ZIP のディレクトリエントリーは、警告を返して除外します。Plus 拡張のスキーマ v1 では、jsDelivr の npm 版を固定した `remote-cacheable` の JavaScript 参照のみ保持します。空でないスキーマ v2 では、すべての拡張がビルド記録を持つサンドボックス実行用の埋め込み形式である場合に対応します。展開時と再構築時に、ビルド記録と本体・API 宣言・ソースマップ・開発用マーカーの内容を照合します。両形式とも SHA-256 の指定を確認し、作品と宣言の拡張 ID が一致し、別の拡張 URL がないことを求めます。展開時にはコードを取得せず、実行も許可しません。読み込み時の実体のハッシュ照合は引き続き必要です。他の宣言や未対応の添付ファイルは `unsupported-project` で拒否します。画像・音声・フォントの参照と内容、埋め込み拡張のファイル構成を確認します。バンドルのビルドと管理対象拡張の完全な検査には CLI の `check` と `build` を使えます。
 
 ## ドキュメント
 

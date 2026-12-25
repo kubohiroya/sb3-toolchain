@@ -8,6 +8,7 @@ import path from 'node:path';
 import {strToU8, zipSync} from 'fflate';
 
 import {assert, errorMessage} from './assert';
+import {sourceBuildPaths} from './source-build-artifacts';
 import {
   applyBlockPaletteComments,
   resolveBlockPaletteReferences,
@@ -249,7 +250,7 @@ async function inspectSb3Source(
     }),
   );
   const references = collectSourceAssetReferences(project);
-  const referencedAssets = new Set<string>();
+  const referencedAssets = sourceBuildPaths(project, (name) => assetContents.get(name));
   for (const {filename, description} of references) {
     if (referencedAssets.has(filename)) continue;
     const contents = assetContents.get(filename);

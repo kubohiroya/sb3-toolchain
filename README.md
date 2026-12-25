@@ -41,7 +41,7 @@ expanded sources and rebuilding bit-for-bit identical SB3 files from the same in
 Pin the verified npm version for reproducible installation.
 
 ```bash
-pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.39.1
+pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.40.0
 ```
 
 ## Quick start
@@ -349,7 +349,7 @@ const published = await recordPublishedSb3ReleaseSnapshot(
 
 The block palette functions of the same entry (`resolveBlockPaletteReferences`, `applyBlockPaletteComments`, `extractBlockPalette`, `hasBlockPaletteSettings`) remain for folders in [source format v2](docs/source-format-v2.md), which is no longer written.
 
-The browser API reports and omits unreferenced assets with hash-based filenames and directory entries. It preserves nonempty schema v1 Plus manifests with only `remote-cacheable` JavaScript files from exact jsDelivr npm versions. The loader validates the manifest, including the SHA-256 pins. Project and manifest IDs must match and no other extension URLs may be present. This offline check neither fetches code nor authorizes its execution. The host must still verify the fetched bytes against the pin before loading. Other Plus manifests and unsupported attachments raise `unsupported-project`. Validation checks image, sound and font references and bytes, and the layout of embedded extensions. Use the CLI `check` and `build` commands for bundle builds and full managed-extension validation.
+The browser API reports and omits unreferenced assets with hash-based filenames and directory entries. It preserves nonempty schema v1 Plus manifests with only `remote-cacheable` JavaScript files from exact jsDelivr npm versions. It also preserves schema v2 manifests made entirely of sandboxed embedded source builds. The loader validates the build receipts and SHA-256 pins. The toolchain checks each bundle, API manifest, source map and development marker before unpacking or rebuilding. Project and manifest IDs must match and no other extension URLs may be present. This offline check neither fetches code nor authorizes its execution. The host must still verify the fetched bytes against the pin before loading. Other Plus manifests and unsupported attachments raise `unsupported-project`. Validation checks image, sound and font references and bytes, and the layout of embedded extensions. Use the CLI `check` and `build` commands for bundle builds and full managed-extension validation.
 
 ## Documentation
 

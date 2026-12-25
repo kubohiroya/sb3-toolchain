@@ -5,6 +5,7 @@ import {strFromU8, strToU8, unzipSync} from 'fflate';
 
 import {validateArchiveEntryName} from './archive';
 import {assert, errorMessage} from './assert';
+import {sourceBuildPaths} from './source-build-artifacts';
 import {extensionLocksEntry, validateExtensionArtifactLock} from './extension-artifact-lock';
 import {
   embeddedExtensionManifestFormatVersion,
@@ -49,6 +50,7 @@ interface ArchiveLimits {
 interface ExpandedArchive {
   archiveEntries: string[];
   assets: Map<string, Uint8Array>;
+  buildPaths: ReadonlySet<string>;
   embeddedExtensions: EmbeddedExtension[];
   extensionFiles: Map<string, Uint8Array>;
   project: ProjectJson;
@@ -255,9 +257,28 @@ export function expandArchive(bytes: Uint8Array, limits?: ArchiveLimits): Expand
       assets.set(name, archive[name]);
     }
   }
+  let buildPaths: ReadonlySet<string>;
+  try {
+    buildPaths = sourceBuildPaths(project, (name) => assets.get(name));
+    if (buildPaths.size) {
+      for (const name of assets.keys()) {
+        assert(
+          !name.startsWith('extensions/') || buildPaths.has(name),
+          'Unlisted extension file: ' + name,
+        );
+      }
+    }
+  } catch (cause) {
+    throw new Sb3SourceError(
+      'unsupported-project',
+      'Unsupported Plus manifest: ' + errorMessage(cause),
+      {cause},
+    );
+  }
   return {
     archiveEntries,
     assets,
+    buildPaths,
     embeddedExtensions,
     extensionFiles,
     project,

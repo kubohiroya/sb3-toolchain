@@ -220,6 +220,11 @@ A `customFonts` entry with `system: false` references a font file by `md5ext` (`
 Entries with `system: true` are kept in the JSON, including any web font reference.
 An unreferenced, missing, or extra file is a validation error.
 
+For Plus schema v2 source builds, `assets/extensions/` also preserves the four original files
+per sandboxed extension. Paths and SHA-256 values come from the Loader build record in
+`project.source.json`. The bundle, API manifest, source map and development marker must
+stay together. Importing or rebuilding a project does not grant execution permission.
+
 ## Deterministic output
 
 - ZIP entries follow `archiveEntries`
