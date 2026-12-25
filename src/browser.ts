@@ -10,6 +10,7 @@ import {valid} from 'semver';
 import {actorStateDirectory, resolveActorStates} from './actor-states';
 import {validateArchiveEntryName} from './archive';
 import {assert, errorMessage} from './assert';
+import {hasSourceBuildManifest, sourceBuildPaths} from './source-build-artifacts';
 import {resolveBlockPaletteReferences, validateBlockPaletteDocument} from './block-palette';
 import type {BlockPaletteWarningCode} from './block-palette';
 import {expandArchive, formatSourceFiles, Sb3SourceError} from './expand-archive';
@@ -139,7 +140,7 @@ function validateRemoteReferences(project: ProjectJson) {
 }
 
 function validateEditorProject(project: ProjectJson) {
-  if (project.turboWarpPlus !== undefined) {
+  if (project.turboWarpPlus !== undefined && !hasSourceBuildManifest(project)) {
     try {
       validateRemoteReferences(project);
     } catch (cause) {
@@ -219,7 +220,10 @@ export function validateSourceFiles(files: ReadonlyMap<string, Uint8Array>): voi
     }
     assertSameFileSet(
       assetEntries,
-      references.map(({filename}) => filename),
+      [
+        ...references.map(({filename}) => filename),
+        ...sourceBuildPaths(project, (name) => files.get('assets/' + name)),
+      ],
       'Asset manifest',
     );
     const seen = new Set<string>();
@@ -313,6 +317,7 @@ export function unpackSb3(bytes: Uint8Array): UnpackedSb3 {
   const references = new Set(
     validatedAssetReferences(expanded.project).map(({filename}) => filename),
   );
+  for (const name of expanded.buildPaths) references.add(name);
   for (const name of references) {
     if (!expanded.assets.has(name)) {
       throw new Sb3SourceError('missing-asset', `Referenced asset is missing: ${name}`);

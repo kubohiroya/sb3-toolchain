@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@kubohiroya/turbowarp-extension-loader':
-        specifier: ^0.19.2
-        version: 0.19.2
+        specifier: ^0.19.7
+        version: 0.19.7
       '@kubohiroya/turbowarp-extension-manifest':
         specifier: ^0.10.2
         version: 0.10.2
@@ -45,6 +45,9 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
     devDependencies:
+      '@turbowarp/jszip':
+        specifier: 3.12.0
+        version: 3.12.0
       '@types/node':
         specifier: ^24.0.0
         version: 24.13.3
@@ -155,8 +158,12 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kubohiroya/turbowarp-extension-loader@0.19.2':
-    resolution: {integrity: sha512-SaoeVctcDGupCs73X46Q/vhZLVCMNt+GztX2JYMwr7XSaV17/RuTu+FwCFynBWWtibF8OggGuHzfY74zWUojnw==}
+  '@kubohiroya/turbowarp-extension-loader@0.19.6':
+    resolution: {integrity: sha512-h6ANRpsujwdJ1YNNxL7eJ6pR0imDwd3zgGiYEiIfl5oULRwn56Cc0kptzDLG1G4mStL53ITymoaS+LYDLbid0g==}
+    engines: {node: ^22.18.0 || >=24}
+
+  '@kubohiroya/turbowarp-extension-loader@0.19.7':
+    resolution: {integrity: sha512-Vphtd/WHtHqO8J2VwYNSmi5hHjJjfzdCPFe0Tcpp5t6ta7pfPwD2EB7BxJTHQpNL6cfEmz44XLKa0w+8AryWbg==}
     engines: {node: ^22.18.0 || >=24}
 
   '@kubohiroya/turbowarp-extension-manifest@0.10.2':
@@ -1366,7 +1373,9 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kubohiroya/turbowarp-extension-loader@0.19.2': {}
+  '@kubohiroya/turbowarp-extension-loader@0.19.6': {}
+
+  '@kubohiroya/turbowarp-extension-loader@0.19.7': {}
 
   '@kubohiroya/turbowarp-extension-manifest@0.10.2': {}
 
@@ -1374,7 +1383,7 @@ snapshots:
 
   '@kubohiroya/turbowarp-sb3-save-format@0.8.6':
     dependencies:
-      '@kubohiroya/turbowarp-extension-loader': 0.19.2
+      '@kubohiroya/turbowarp-extension-loader': 0.19.6
       '@turbowarp/jszip': 3.12.0
 
   '@noble/hashes@2.5.1': {}

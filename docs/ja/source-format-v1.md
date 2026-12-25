@@ -203,6 +203,11 @@ APIマニフェストファイルは展開ソースの検証入力であり、SB
 `customFonts` の `system: false` の項目は、`md5ext` でフォントファイル（`ttf`、`otf`、`woff`、`woff2`）を参照します。
 `system: true` の項目と Web フォントの参照は JSON に保持します。未参照、欠落、余分なファイルはいずれも検証エラーです。
 
+Plus スキーマ v2 のソースビルドでは、サンドボックス実行用の拡張ごとに
+本体・API 宣言・ソースマップ・開発用マーカーの 4 ファイルを `assets/extensions/` に保持します。
+パスと SHA-256 は `project.source.json` のビルド記録と一致する必要があります。
+展開や再構築によって実行権限が付与されることはありません。
+
 ## 決定的出力
 
 - ZIPエントリは`archiveEntries`に従う
