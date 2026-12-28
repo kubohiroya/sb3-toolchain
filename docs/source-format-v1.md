@@ -13,7 +13,8 @@ SOURCE_DIR/
 ├── project.source.json
 ├── embedded-extensions.json
 ├── .tw-plus/
-│   └── workspace.json        (optional)
+│   ├── workspace.json        (optional)
+│   └── variable-types.json   (optional)
 ├── actor-states/             (optional)
 │   └── <name>.yml
 ├── assets/
@@ -28,6 +29,12 @@ the block groups each sprite shows in the palette, and so on. An SB3 carries it 
 byte and lists it in `archiveEntries`; build puts the file back in the same place. The Editor writes the file
 itself when it saves a project folder; such a file, not listed in `archiveEntries`, becomes the last entry of
 the SB3. The toolchain only checks that it is JSON, and a folder without it builds without the entry.
+
+`.tw-plus/variable-types.json` holds the types the author declares for the list variables of the project, such
+as a list of objects. It is part of the work, not of the screen, so it has a file of its own, which Git can
+compare and merge. An SB3 carries it as the ZIP entry `tw-plus/variable-types.json`. It is imported, checked
+and built in the same way as `workspace.json`, and goes after it when neither is listed in `archiveEntries`.
+Versions of the toolchain before 0.42.0 refuse an SB3 or a folder that has it.
 
 `actor-states/` holds the actor state documents of TurboWarp Plus Editor
 (`@kubohiroya/turbowarp-plus-editor-actor-state`), one YAML file per document. An SB3 keeps them in the

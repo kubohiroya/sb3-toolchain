@@ -309,3 +309,75 @@ test('a screen state that is not JSON is reported, and a folder without one buil
     expect(Object.keys(archive)).toEqual(['project.json', costumeAsset.md5ext]);
   });
 });
+
+const variableTypes = strToU8(
+  '{\n  "version": 1,\n  "stage": {},\n  "sprites": {"Sprite1": {"L": {"name": "成績", "storage": "json-text", "items": {"type": "object"}}}}\n}\n',
+);
+
+test('the declared variable types go to .tw-plus/variable-types.json and back, byte for byte', async () => {
+  const sb3 = zipSync(
+    {
+      'project.json': strToU8(`${JSON.stringify(makeProject())}\n`),
+      'tw-plus/variable-types.json': variableTypes,
+      [costumeAsset.md5ext]: costume,
+      'tw-plus/workspace.json': screenState,
+    },
+    {level: 6, mtime: fixedZipTimestamp},
+  );
+  const {files, warnings} = unpackSb3(sb3);
+  expect(warnings).toEqual([]);
+  expect(files.get('.tw-plus/variable-types.json')).toEqual(variableTypes);
+  expect(files.get('.tw-plus/workspace.json')).toEqual(screenState);
+  expect([...files.keys()].some((name) => name.startsWith('assets/tw-plus'))).toBe(false);
+  expect(() => validateSourceFiles(files)).not.toThrow();
+  await withTemporaryDirectory(async (directory) => {
+    const inputPath = path.join(directory, 'in.sb3');
+    await writeFile(inputPath, sb3);
+    const outputDirectory = path.join(directory, 'source');
+    await importSb3({inputPath, outputDirectory});
+    expect(
+      new Uint8Array(await readFile(path.join(outputDirectory, '.tw-plus/variable-types.json'))),
+    ).toEqual(variableTypes);
+    expect(Buffer.from((await createDeterministicSb3(outputDirectory)).archive)).toEqual(
+      Buffer.from(sb3),
+    );
+    // Taking the declarations away leaves the project and the screen state.
+    await rm(path.join(outputDirectory, '.tw-plus/variable-types.json'));
+    expect(Object.keys(unzipSync((await createDeterministicSb3(outputDirectory)).archive))).toEqual(
+      ['project.json', costumeAsset.md5ext, 'tw-plus/workspace.json'],
+    );
+  });
+});
+
+test('declared variable types that a folder adds are built after the screen state', async () => {
+  const {files} = unpackSb3(canonicalSb3(makeProject()));
+  files.set('.tw-plus/variable-types.json', variableTypes);
+  files.set('.tw-plus/workspace.json', screenState);
+  expect(() => validateSourceFiles(files)).not.toThrow();
+  await withTemporaryDirectory(async (directory) => {
+    await writeFiles(directory, files);
+    const archive = unzipSync((await createDeterministicSb3(directory)).archive);
+    expect(Object.keys(archive)).toEqual([
+      'project.json',
+      costumeAsset.md5ext,
+      'tw-plus/workspace.json',
+      'tw-plus/variable-types.json',
+    ]);
+    expect(archive['tw-plus/variable-types.json']).toEqual(variableTypes);
+  });
+});
+
+test('declared variable types that are not JSON are reported, and other files stay refused', async () => {
+  const {files} = unpackSb3(canonicalSb3(makeProject()));
+  files.set('.tw-plus/variable-types.json', strToU8('{not json'));
+  expect(() => validateSourceFiles(files)).toThrow(/variable-types\.json is not valid JSON/u);
+  await withTemporaryDirectory(async (directory) => {
+    await writeFiles(directory, files);
+    await expect(validateSb3Source(directory)).rejects.toThrow(
+      /variable-types\.json is not valid JSON/u,
+    );
+  });
+  files.delete('.tw-plus/variable-types.json');
+  files.set('.tw-plus/other.json', strToU8('{}'));
+  expect(() => validateSourceFiles(files)).toThrow(/Unexpected source file/u);
+});

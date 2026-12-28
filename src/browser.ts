@@ -19,8 +19,8 @@ import {
   assertSameFileSet,
   collectSourceAssetReferences,
   isObject,
-  screenStateEntry,
-  screenStateFile,
+  assertEditorFile,
+  editorFiles,
   validateExtensionLayout,
   validateSourceManifest,
 } from './source-format';
@@ -203,19 +203,16 @@ export function validateSourceFiles(files: ReadonlyMap<string, Uint8Array>): voi
     const references = validatedAssetReferences(project);
 
     const assetEntries = manifest.archiveEntries.filter(
-      (name) =>
-        name !== 'project.json' && name !== screenStateEntry && name !== extensionLocksEntry,
+      (name) => name !== 'project.json' && !editorFiles.has(name) && name !== extensionLocksEntry,
     );
-    // The Editor's screen state is optional and opaque here; it only has to be JSON.
-    if (files.has(screenStateFile)) {
+    // The Editor's files are optional and opaque here; they only have to be JSON.
+    for (const file of editorFiles.values()) {
+      const bytes = files.get(file);
+      if (!bytes) continue;
       try {
-        json(screenStateFile);
+        assertEditorFile(file, bytes);
       } catch (cause) {
-        throw new Sb3SourceError(
-          'invalid-source',
-          `${screenStateFile} is not valid JSON: ${errorMessage(cause)}`,
-          {cause},
-        );
+        throw new Sb3SourceError('invalid-source', errorMessage(cause), {cause});
       }
     }
     assertSameFileSet(
@@ -270,7 +267,7 @@ export function validateSourceFiles(files: ReadonlyMap<string, Uint8Array>): voi
       'sb3-source.json',
       manifest.project,
       manifest.embeddedExtensions,
-      screenStateFile,
+      ...editorFiles.values(),
       ...(manifest.blockPalette === undefined ? [] : [manifest.blockPalette]),
       ...assetEntries.map((name) => `assets/${name}`),
     ]);
@@ -327,7 +324,7 @@ export function unpackSb3(bytes: Uint8Array): UnpackedSb3 {
   expanded.archiveEntries = expanded.archiveEntries.filter((name) => {
     if (
       name === 'project.json' ||
-      name === screenStateEntry ||
+      editorFiles.has(name) ||
       name === extensionLocksEntry ||
       references.has(name)
     )
