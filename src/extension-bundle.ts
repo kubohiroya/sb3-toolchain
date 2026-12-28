@@ -753,6 +753,10 @@ export function createStaticExtensionBundle(
   const header = bundleHeader(bundle, components);
   // Other bundles keep their published bytes. A member missed here is still rejected when it loads.
   const membersUseXml = components.some((component) => mentionsXmlBlocks(component.contents));
+  // A member that finds its own blocks in the project asks for their names. See docs/extension-bundles.md.
+  const membersFindBlocks = components.some((component) =>
+    /\bprojectOpcode\b/u.test(component.contents),
+  );
   const requirement = bundleUnsandboxedRequirement(components);
   const notice = sandboxedNotice(bundle, requirement);
   const loaders = moduleBindings
@@ -910,7 +914,22 @@ ${
     '"': '&quot;',
   })[character]);
 
-${membersUseXml ? memberXmlSource() : ''}  const installStorageAliases = (storage) => {
+${membersUseXml ? memberXmlSource() : ''}${
+    membersFindBlocks
+      ? `  // The VM knows the bundle, not its members: a member that refreshes its blocks refreshes the bundle.
+  const bundleExtensionManager = (manager) => manager && new Proxy(manager, {
+    get(target, property) {
+      if (property === 'refreshBlocks' && typeof target.refreshBlocks === 'function') {
+        return (id, ...args) => target.refreshBlocks(COMPONENT_IDS.includes(id) ? BUNDLE_ID : id, ...args);
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+
+`
+      : ''
+  }  const installStorageAliases = (storage) => {
     if (!storage || typeof storage !== 'object') return;
     const hasBundleStorage = Object.prototype.hasOwnProperty.call(storage, BUNDLE_ID);
     const hasMemberStorage = COMPONENT_IDS.some((id) => Object.prototype.hasOwnProperty.call(storage, id));
@@ -961,7 +980,12 @@ ${componentGui ? `    const gui = ${componentGui};\n` : ''}    const baseRuntime
         if (property === 'getOpcodeFunction') {
           return (opcode, ...args) => target.getOpcodeFunction(rewriteBundleOpcode(opcode), ...args);
         }
-        const value = Reflect.get(target, property, target);
+${
+  membersFindBlocks
+    ? `        if (property === 'extensionManager') return bundleExtensionManager(target.extensionManager);
+`
+    : ''
+}        const value = Reflect.get(target, property, target);
         return typeof value === 'function' ? ${hostMethod} : value;
       },
     });
@@ -969,13 +993,23 @@ ${componentGui ? `    const gui = ${componentGui};\n` : ''}    const baseRuntime
     const vm = baseVm && new Proxy(baseVm, {
       get(target, property) {
         if (property === 'runtime') return runtime;
-        const value = Reflect.get(target, property, target);
+${
+  membersFindBlocks
+    ? `        if (property === 'extensionManager') return bundleExtensionManager(target.extensionManager);
+`
+    : ''
+}        const value = Reflect.get(target, property, target);
         return typeof value === 'function' ? ${hostMethod} : value;
       },
     });
     const extensions = Object.create(Scratch.extensions);
     Object.defineProperty(extensions, 'register', {value: register});
-    return new Proxy(Scratch, {
+${
+  membersFindBlocks
+    ? `    Object.defineProperty(extensions, 'projectOpcode', {value: (opcode) => rewriteOpcode(componentId, opcode)});
+`
+    : ''
+}    return new Proxy(Scratch, {
       get(target, property) {
         if (property === 'extensions') return extensions;
 ${componentGui ? "        if (property === 'gui') return gui;\n" : ''}        if (property === 'vm') return vm;
@@ -1182,7 +1216,18 @@ ${memberBlocksSource}        const memberBlockIconURI =
           }
           transformed.opcode = namespace + block.opcode;
           if (transformedOpcodes.has(transformed.opcode)) {
-            throw new Error('Duplicate static bundle opcode: ' + transformed.opcode);
+${
+  membersFindBlocks
+    ? `            // A dynamic block can be in the palette once for each shape it has.
+            const registered = this.delegates.get(transformed.opcode);
+            if (block.isDynamic && registered && registered.originalName === (block.func || block.opcode)) {
+              transformed.func = transformed.opcode;
+              ${push}(transformed);
+              continue;
+            }
+`
+    : ''
+}            throw new Error('Duplicate static bundle opcode: ' + transformed.opcode);
           }
           transformedOpcodes.add(transformed.opcode);
           if (block.blockType !== Scratch.BlockType.EVENT) {

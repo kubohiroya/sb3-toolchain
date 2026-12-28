@@ -374,6 +374,20 @@ are preserved. Core, external-extension, and unknown opcodes whose prefix is not
 are passed to the VM unchanged. Other APIs that carry opcode strings are outside this compatibility
 contract unless documented separately.
 
+A member that looks for its own blocks in the project, such as `runtime.targets[].blocks`, finds them
+under their bundled opcodes. `Scratch.extensions.projectOpcode(opcode)` returns the opcode a block of
+the member has in the project. It exists only in a bundle, so a member uses it with a fallback:
+
+```js
+const projectOpcode = (opcode) => Scratch.extensions.projectOpcode?.(opcode) ?? opcode;
+```
+
+Compare saved blocks with the returned opcode. Keep the original opcode in `getInfo()`, in palette
+XML, and in block editor registrations, which the bundle translates itself. When a member uses
+`projectOpcode`, the bundle also refreshes itself when a member calls `extensionManager.refreshBlocks`
+with its own ID, and accepts a dynamic block (`isDynamic`) that is in the palette more than once.
+Bundles without such a member are generated as before.
+
 The bundle preserves the `members` order from the manifest and the block-definition order within
 each member's `getInfo().blocks`. In the TurboWarp Editor palette, each group begins with a decorated
 LABEL heading in this form:
