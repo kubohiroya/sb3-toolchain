@@ -363,6 +363,19 @@ bundleは、通常のcommand、reporter、boolean、event、button、label、静
 core、外部機能拡張、未知のopcodeは変更せずVMへ渡します。opcode文字列を受け取るほかのAPIは、個別に明記
 されていない限り、この互換性契約の対象外です。
 
+`runtime.targets[].blocks`などから自分のブロックを探すメンバーは、bundle後のopcodeでブロックを見つける必要が
+あります。`Scratch.extensions.projectOpcode(opcode)`は、そのメンバーのブロックがプロジェクト内で持つopcodeを
+返します。bundleの中にだけ存在するため、メンバーは次のように元のopcodeへ戻せる形で使います。
+
+```js
+const projectOpcode = (opcode) => Scratch.extensions.projectOpcode?.(opcode) ?? opcode;
+```
+
+保存されたブロックとの比較には、返されたopcodeを使います。`getInfo()`、パレットのXML、ブロック編集の登録では
+元のopcodeを使い続けてください。これらはbundleが変換します。`projectOpcode`を使うメンバーがある場合は、メンバーが
+自身のIDで`extensionManager.refreshBlocks`を呼ぶとbundle全体を更新し、パレットに複数並ぶ動的ブロック
+（`isDynamic`）も受け付けます。該当するメンバーがないbundleの生成内容は従来どおりです。
+
 bundleは、マニフェストの`members`順と、各メンバーの`getInfo().blocks`内のブロック定義順を保持します。
 TurboWarp Editorのパレットでは、各グループが次の形式の装飾済みLABEL見出しから始まります。
 
