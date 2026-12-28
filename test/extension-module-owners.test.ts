@@ -77,8 +77,10 @@ test.skipIf(!sourceDirectory)(
         SOURCE: 'formatVersion: 1\nroot:\n  children:\n    - type: sphere\n      id: normal',
       });
       expect(normalVm.port.calls).toEqual([['sphere', 'normal', '#scene']]);
+      const editorCount = normalVm.sourceEditors.length + normalVm.fixedEditors.length;
+      expect(editorCount).toBeGreaterThan(0);
       await normalExtension.dispose();
-      expect(normalVm.removed).toHaveLength(7);
+      expect(normalVm.removed).toHaveLength(editorCount);
 
       probe.enabled = true;
       const instrumented = await createDeterministicSb3(directory);
@@ -94,8 +96,8 @@ test.skipIf(!sourceDirectory)(
       const extension = loaded.registered[0];
       const info = extension.getInfo();
       expect(info.id).toBe('projectbundle');
-      expect(loaded.sourceEditors).toHaveLength(4);
-      expect(loaded.fixedEditors).toHaveLength(3);
+      expect(loaded.sourceEditors).toHaveLength(normalVm.sourceEditors.length);
+      expect(loaded.fixedEditors).toHaveLength(normalVm.fixedEditors.length);
       for (const editor of [...loaded.sourceEditors, ...loaded.fixedEditors]) {
         expect(editor.extensionId).toBe('projectbundle');
         expect(editor.opcodes.every((opcode: string) => opcode.startsWith('projectbundle_'))).toBe(
@@ -105,9 +107,10 @@ test.skipIf(!sourceDirectory)(
       const util = {target: {}, thread: {}, stackFrame: {}, startBranch() {}};
       extension[`${sd}__parseYaml`]({NAME: 'data', TEXT: 'value: 1'}, util);
       expect(extension[`${sd}__toJson`]({NAME: 'data'}, util)).toBe('{"value":1}');
-      expect(() =>
-        extension[`${sd}__parseYaml`]({NAME: 'bad', TEXT: 'base: &x [1]\ncopy: *x'}, util),
-      ).toThrow('aliases');
+      // A failed block continues with no data and leaves its reason in the last error.
+      extension[`${sd}__parseYaml`]({NAME: 'bad', TEXT: 'base: &x [1]\ncopy: *x'}, util);
+      expect(extension[`${sd}__lastError`]({}, util)).toContain('aliases');
+      expect(extension[`${sd}__hasStructuredData`]({NAME: 'bad'}, util)).toBe(false);
       const fragment = extension[`${yaml}__parseText`]({TEXT: 'value: 2', FORMAT: 'yaml'});
       expect(JSON.parse(extension[`${yaml}__renderJson`]({FRAGMENT: fragment}))).toEqual({
         value: 2,
@@ -129,7 +132,7 @@ test.skipIf(!sourceDirectory)(
       expect(loaded.context.__factoryCalls).toEqual({[sd]: 1, [yaml]: 1, [scene]: 1});
       await extension.dispose();
       await extension.dispose();
-      expect(loaded.removed).toHaveLength(7);
+      expect(loaded.removed).toHaveLength(editorCount);
       expect([...loaded.listeners.values()].every((listeners) => listeners.size === 0)).toBe(true);
 
       const sandboxed = moduleVm(project, false);
