@@ -36,7 +36,7 @@ const owners = [
     unsandboxed: 'required',
   },
 ];
-const dependencies = {yaml: '2.9.1', '@kubohiroya/turbowarp-named-data': '0.4.0'};
+const dependencies = {yaml: '2.9.1'};
 const provenance = [];
 for (const [index, owner] of owners.entries()) {
   const cwd = path.resolve(checkouts[index]);
@@ -60,6 +60,8 @@ for (const [index, owner] of owners.entries()) {
     throw new Error('Expected one new packed owner artifact: ' + owner.package);
   const packed = {filename: tarballs[0]};
   dependencies[owner.package] = './packages/' + packed.filename;
+  // Peers come from the owner itself, so the fixture keeps up with the range each release accepts.
+  Object.assign(dependencies, metadata.peerDependencies);
   provenance.push({
     package: owner.package,
     version: metadata.version,
