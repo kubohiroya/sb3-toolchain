@@ -4,6 +4,7 @@ import {assert} from './assert';
 import {COMPOSITE_BUNDLE_LICENSE} from './bundle-header';
 import {extensionHeaderMetadata, unsandboxedRequirement} from './extension-dependencies';
 import {validateExtensionBundleMetadata} from './extension-bundle-metadata';
+import {memberXmlSource, mentionsXmlBlocks} from './extension-bundle-xml';
 import type {ExtensionHeaderMetadata, UnsandboxedRequirement} from './extension-dependencies';
 import type {ExtensionModuleBuild, ExtensionModuleBuildReport} from './extension-module-bundle';
 import type {
@@ -750,6 +751,8 @@ export function createStaticExtensionBundle(
   );
   const componentIds = JSON.stringify(components.map((component) => component.metadata.id));
   const header = bundleHeader(bundle, components);
+  // Other bundles keep their published bytes. A member missed here is still rejected when it loads.
+  const membersUseXml = components.some((component) => mentionsXmlBlocks(component.contents));
   const requirement = bundleUnsandboxedRequirement(components);
   const notice = sandboxedNotice(bundle, requirement);
   const loaders = moduleBindings
@@ -907,7 +910,7 @@ ${
     '"': '&quot;',
   })[character]);
 
-  const installStorageAliases = (storage) => {
+${membersUseXml ? memberXmlSource() : ''}  const installStorageAliases = (storage) => {
     if (!storage || typeof storage !== 'object') return;
     const hasBundleStorage = Object.prototype.hasOwnProperty.call(storage, BUNDLE_ID);
     const hasMemberStorage = COMPONENT_IDS.some((id) => Object.prototype.hasOwnProperty.call(storage, id));
@@ -1133,7 +1136,12 @@ ${memberBlocksSource}        const memberBlockIconURI =
           }
           if (!block || typeof block !== 'object') throw new Error('Invalid block in static bundle member ' + componentId + '.');
           if (block.blockType === Scratch.BlockType.XML) {
-            throw new Error('XML blocks are unsupported in static bundle member ' + componentId + '.');
+            ${
+              membersUseXml
+                ? `${push}({...block, xml: rewriteMemberXml(componentId, info, block.xml)});
+            continue;`
+                : "throw new Error('XML blocks are unsupported in static bundle member ' + componentId + '.');"
+            }
           }
           const transformed = {...block};
           if (

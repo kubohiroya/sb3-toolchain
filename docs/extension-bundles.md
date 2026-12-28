@@ -359,7 +359,6 @@ behavior. The current static-bundle contract requires all of the following:
 - Every member has Extension Gallery-style `Name`, `ID`, `Description`, `By`, and `License` headers
 - The header ID, manifest ID, and runtime `getInfo().id` are identical
 - Every member is a classic script that calls `Scratch.extensions.register` exactly once and synchronously
-- No member uses XML blocks
 - No unclassified opcode references remain outside blocks, monitors, or dynamic block metadata
 
 The bundle namespaces ordinary commands, reporters, booleans, events, buttons, labels, static and
@@ -418,8 +417,12 @@ to extension code. The generated button carries separate metadata and safely XML
 }
 ```
 
-No button is inserted for a member without `docsURI`. Member-provided XML blocks remain unsupported;
-the tool generates only this narrowly defined documentation button XML.
+No button is inserted for a member without `docsURI`.
+
+An XML entry that a member defines itself keeps its position. The bundle renames the member blocks in
+it, wherever a `block` or `shadow` names one, together with the menus and the `mutation` block
+information of those blocks. All other content, such as core blocks and buttons, is passed through
+unchanged.
 
 LABEL entries and separators originally defined by a member are preserved unchanged and in their
 original positions. The decorated bundle heading and wider double separator therefore remain
