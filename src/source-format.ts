@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {validateArchiveEntryName} from './archive';
-import {assert} from './assert';
+import {assert, errorMessage} from './assert';
 import {blockPaletteFile} from './block-palette';
 import {validateExtensionArtifactLock} from './extension-artifact-lock';
 import type {
@@ -27,8 +27,26 @@ export const lockedExtensionManifestFormatVersion = 2;
  * An SB3 carries it as this ZIP entry; Scratch and TurboWarp ignore it.
  */
 export const screenStateEntry = 'tw-plus/workspace.json';
-/** Where a source folder keeps the screen state: the same file the Editor writes in a project folder. */
-export const screenStateFile = '.tw-plus/workspace.json';
+/** The types the author declares for the list variables. Unlike the screen state, it is part of the work. */
+export const variableTypesEntry = 'tw-plus/variable-types.json';
+
+/**
+ * The optional files TurboWarp Plus Editor keeps beside a project, from the ZIP entry of an SB3 to the file of a
+ * source folder, which is the one the Editor writes there. They are copied byte for byte and only have to be JSON.
+ * Entries that a folder adds are built in this order.
+ */
+export const editorFiles: ReadonlyMap<string, string> = new Map(
+  [screenStateEntry, variableTypesEntry].map((entry) => [entry, `.${entry}`]),
+);
+
+/** Checks an Editor file of a source folder. What is inside is for the Editor to read. */
+export function assertEditorFile(file: string, bytes: Uint8Array): void {
+  try {
+    JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
+  } catch (cause) {
+    throw new Error(`${file} is not valid JSON: ${errorMessage(cause)}`, {cause});
+  }
+}
 
 export function isObject(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

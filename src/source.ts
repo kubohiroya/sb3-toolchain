@@ -33,8 +33,8 @@ import {
   assertSameFileSet,
   collectSourceAssetReferences,
   isObject,
-  screenStateEntry,
-  screenStateFile,
+  assertEditorFile,
+  editorFiles,
   validateExtensionLayout,
   validateSourceManifest,
 } from './source-format';
@@ -65,8 +65,8 @@ export interface InspectedSb3Source {
   extensionContents: Map<string, Uint8Array>;
   project: ProjectJson;
   resolvedSourceDirectory: string;
-  /** The Editor's screen state (`.tw-plus/workspace.json`), or null when the folder has none. */
-  screenState: Uint8Array | null;
+  /** The files of the Editor the folder has (`.tw-plus/`), by their ZIP entry. */
+  editorContents: Map<string, Uint8Array>;
   sourceManifest: Sb3SourceManifest;
 }
 
@@ -181,22 +181,19 @@ async function inspectSb3Source(
   const assetEntries = sourceManifest.archiveEntries.filter(
     (entryName) =>
       entryName !== 'project.json' &&
-      entryName !== screenStateEntry &&
+      !editorFiles.has(entryName) &&
       entryName !== extensionLocksEntry,
   );
-  // The Editor writes its screen state into the folder whenever it saves; it is optional and only has to be JSON.
-  let screenState: Uint8Array | null = null;
-  try {
-    screenState = await readFile(path.join(resolvedSourceDirectory, screenStateFile));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  if (screenState) {
+  // The Editor writes these into the folder whenever it saves; they are optional and only have to be JSON.
+  const editorContents = new Map<string, Uint8Array>();
+  for (const [entryName, file] of editorFiles) {
     try {
-      JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(screenState));
-    } catch (cause) {
-      throw new Error(`${screenStateFile} is not valid JSON: ${errorMessage(cause)}`, {cause});
+      editorContents.set(entryName, await readFile(path.join(resolvedSourceDirectory, file)));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      continue;
     }
+    assertEditorFile(file, editorContents.get(entryName)!);
   }
   const project: unknown = await readJson(
     path.join(resolvedSourceDirectory, sourceManifest.project),
@@ -304,7 +301,7 @@ async function inspectSb3Source(
     extensionContents,
     project,
     resolvedSourceDirectory,
-    screenState,
+    editorContents,
     sourceManifest,
   };
 }
@@ -432,10 +429,11 @@ export async function createDeterministicSb3(
   }
 
   const archiveEntries: Record<string, Uint8Array> = {};
-  // The screen state keeps its place in the archive; one the Editor wrote after the import goes last.
+  // An Editor file keeps its place in the archive; one the Editor wrote after the import goes last.
   const entryNames = [...projectAssets.archiveEntries];
-  if (source.screenState && !entryNames.includes(screenStateEntry))
-    entryNames.push(screenStateEntry);
+  for (const entryName of source.editorContents.keys()) {
+    if (!entryNames.includes(entryName)) entryNames.push(entryName);
+  }
   const lockBytes = lockedExtensions.length
     ? strToU8(
         `${JSON.stringify({formatVersion: 1, extensions: lockedExtensions.map(({id, artifactLock}) => ({id, artifactLock}))})}\n`,
@@ -456,8 +454,9 @@ export async function createDeterministicSb3(
       archiveEntries[entryName] = strToU8(`${JSON.stringify(project)}\n`);
       continue;
     }
-    if (entryName === screenStateEntry) {
-      if (source.screenState) archiveEntries[entryName] = source.screenState;
+    if (editorFiles.has(entryName)) {
+      const contents = source.editorContents.get(entryName);
+      if (contents) archiveEntries[entryName] = contents;
       continue;
     }
     const contents = projectAssets.assetContents.get(entryName);
