@@ -349,7 +349,6 @@ bundle設定は`embedded-extensions.json`だけに追加されます。信頼で
 - すべてのメンバーがExtension Gallery形式の`Name`、`ID`、`Description`、`By`、`License`ヘッダーを持つ
 - ヘッダーID、マニフェストID、ランタイム`getInfo().id`が同一である
 - すべてのメンバーが`Scratch.extensions.register`をちょうど1回かつ同期的に呼び出すclassicスクリプトである
-- XMLブロックを使用するメンバーがない
 - ブロック、monitor、動的ブロックメタデータ以外に未分類のopcode参照が残らない
 
 bundleは、通常のcommand、reporter、boolean、event、button、label、静的および動的メニュー、
@@ -405,8 +404,11 @@ bundleはそのメンバー見出しの直後に`Open Documentation`ボタンを
 }
 ```
 
-`docsURI`を持たないメンバーにはボタンを追加しません。メンバー自身が定義するXMLブロックは引き続き非対応で、
-ツールが生成するXMLはこの限定されたドキュメントボタンだけです。
+`docsURI`を持たないメンバーにはボタンを追加しません。
+
+メンバー自身が定義するXMLエントリは、元の位置に残ります。`block`と`shadow`が指すメンバーのブロック名と、
+そのブロックのメニュー名・`mutation`のブロック情報を、bundle後の名前へ書き換えます。coreのブロックや
+ボタンなど、それ以外の内容は変更しません。
 
 メンバーが元から定義しているLABELエントリとseparatorは、位置も含めて変更せず保持されます。そのため、
 装飾済みbundle見出しと幅の広い二重separatorは、元の見出しや通常のseparatorと視覚的に区別できます。
