@@ -11,7 +11,8 @@ import {
   embeddedExtensionManifestFormatVersion,
   isObject,
   lockedExtensionManifestFormatVersion,
-  editorFiles,
+  screenStateEntry,
+  screenStateFile,
   sourceFormatVersion,
 } from './source-format';
 import type {EmbeddedExtension, ExtensionEncoding, ProjectJson} from './types';
@@ -53,8 +54,8 @@ interface ExpandedArchive {
   embeddedExtensions: EmbeddedExtension[];
   extensionFiles: Map<string, Uint8Array>;
   project: ProjectJson;
-  /** The files of the Editor the SB3 has, by their ZIP entry. */
-  editorContents: Map<string, Uint8Array>;
+  /** The Editor's screen state, or null for an SB3 without one. */
+  screenState: Uint8Array | null;
 }
 
 export function decodeExtensionBytes(dataUrl: unknown): {
@@ -244,12 +245,15 @@ export function expandArchive(bytes: Uint8Array, limits?: ArchiveLimits): Expand
     }
   }
   // Attachments are handled separately from the project's asset files.
-  const editorContents = new Map<string, Uint8Array>();
+  const screenState = archive[screenStateEntry] ?? null;
   const assets = new Map<string, Uint8Array>();
   for (const name of archiveEntries) {
-    if (editorFiles.has(name)) {
-      editorContents.set(name, archive[name]);
-    } else if (name !== 'project.json' && name !== extensionLocksEntry && !name.endsWith('/')) {
+    if (
+      name !== 'project.json' &&
+      name !== screenStateEntry &&
+      name !== extensionLocksEntry &&
+      !name.endsWith('/')
+    ) {
       assets.set(name, archive[name]);
     }
   }
@@ -278,7 +282,7 @@ export function expandArchive(bytes: Uint8Array, limits?: ArchiveLimits): Expand
     embeddedExtensions,
     extensionFiles,
     project,
-    editorContents,
+    screenState,
   };
 }
 
@@ -288,7 +292,7 @@ export function formatSourceFiles({
   embeddedExtensions,
   extensionFiles,
   project,
-  editorContents,
+  screenState,
 }: ExpandedArchive): Map<string, Uint8Array> {
   const files = new Map<string, Uint8Array>();
   for (const [name, bytes] of assets) files.set(`assets/${name}`, bytes);
@@ -315,6 +319,6 @@ export function formatSourceFiles({
   for (const [name, value] of Object.entries(documents)) {
     files.set(name, strToU8(`${JSON.stringify(value, null, 2)}\n`));
   }
-  for (const [entry, bytes] of editorContents) files.set(editorFiles.get(entry)!, bytes);
+  if (screenState) files.set(screenStateFile, screenState);
   return files;
 }

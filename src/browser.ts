@@ -19,8 +19,8 @@ import {
   assertSameFileSet,
   collectSourceAssetReferences,
   isObject,
-  assertEditorFile,
-  editorFiles,
+  screenStateEntry,
+  screenStateFile,
   validateExtensionLayout,
   validateSourceManifest,
 } from './source-format';
@@ -203,16 +203,19 @@ export function validateSourceFiles(files: ReadonlyMap<string, Uint8Array>): voi
     const references = validatedAssetReferences(project);
 
     const assetEntries = manifest.archiveEntries.filter(
-      (name) => name !== 'project.json' && !editorFiles.has(name) && name !== extensionLocksEntry,
+      (name) =>
+        name !== 'project.json' && name !== screenStateEntry && name !== extensionLocksEntry,
     );
-    // The Editor's files are optional and opaque here; they only have to be JSON.
-    for (const file of editorFiles.values()) {
-      const bytes = files.get(file);
-      if (!bytes) continue;
+    // The Editor's screen state is optional and opaque here; it only has to be JSON.
+    if (files.has(screenStateFile)) {
       try {
-        assertEditorFile(file, bytes);
+        json(screenStateFile);
       } catch (cause) {
-        throw new Sb3SourceError('invalid-source', errorMessage(cause), {cause});
+        throw new Sb3SourceError(
+          'invalid-source',
+          `${screenStateFile} is not valid JSON: ${errorMessage(cause)}`,
+          {cause},
+        );
       }
     }
     assertSameFileSet(
@@ -267,7 +270,7 @@ export function validateSourceFiles(files: ReadonlyMap<string, Uint8Array>): voi
       'sb3-source.json',
       manifest.project,
       manifest.embeddedExtensions,
-      ...editorFiles.values(),
+      screenStateFile,
       ...(manifest.blockPalette === undefined ? [] : [manifest.blockPalette]),
       ...assetEntries.map((name) => `assets/${name}`),
     ]);
@@ -324,7 +327,7 @@ export function unpackSb3(bytes: Uint8Array): UnpackedSb3 {
   expanded.archiveEntries = expanded.archiveEntries.filter((name) => {
     if (
       name === 'project.json' ||
-      editorFiles.has(name) ||
+      name === screenStateEntry ||
       name === extensionLocksEntry ||
       references.has(name)
     )
