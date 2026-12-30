@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.44.0 - 2026-12-30
+
+- 配布記述子 v3（`execution: "optional"`、サンドボックスの内外どちらでも動く拡張）を読めるようにする。`project-extensions` は、作品に記録された実行方式を保って更新する。
+- 実行方式の記録がない作品は、推測せずに `EXECUTION_UNRECORDED` で止める。`ProjectExtensionRequest.execution`、`planProjectExtensionUpgrades` の `execution`、CLI の `--execution ID=MODE` で選べる。選択が要る拡張は `needsExecutionChoice` で分かる。
+- 公開された版が対応しない方式を選んだときは `EXECUTION_UNSUPPORTED` で止める。v1・v2 の版の扱いは変わらない。
+- `@kubohiroya/turbowarp-extension-manifest` を 0.12.0 に上げる。切り戻しは `@kubohiroya/sb3-toolchain@0.43.0` に固定する。v3 の記録を持つ作品は 0.43.0 では読めない。
+
 ## 0.43.0 - 2026-12-30
 
 - `project-extensions`: パッケージが本体と並べて配布する別のビルド（`x.startup-flags.js` など）を使う作品を更新するとき、黙って本体へ置き換えずに `VARIANT_REPLACED` で止める。別のビルドだけが有効にする機能が、気付かないうちに使えなくなっていた。入れるコードの `url` を指定したときは警告にして進める。新しい版がその名前のファイルを配布していないときは、改名の可能性があるため警告にとどめる。

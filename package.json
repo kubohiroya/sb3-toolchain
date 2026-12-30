@@ -1,6 +1,6 @@
 {
   "name": "@kubohiroya/sb3-toolchain",
-  "version": "0.43.0",
+  "version": "0.44.0",
   "description": "Git-friendly source management and deterministic builds for Scratch 3 and TurboWarp SB3 projects",
   "type": "module",
   "license": "MPL-2.0",
@@ -78,7 +78,7 @@
   },
   "dependencies": {
     "@kubohiroya/turbowarp-extension-loader": "^0.19.7",
-    "@kubohiroya/turbowarp-extension-manifest": "^0.10.2",
+    "@kubohiroya/turbowarp-extension-manifest": "^0.12.0",
     "@kubohiroya/turbowarp-plus-editor-test": "^0.6.4",
     "@kubohiroya/turbowarp-sb3-save-format": "^0.8.6",
     "@noble/hashes": "2.5.1",

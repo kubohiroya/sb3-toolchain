@@ -97,6 +97,8 @@ export type ProjectExtensionDiagnosticCode =
   | 'BLOCK_IN_USE_REMOVED'
   | 'EXECUTION_WIDENED'
   | 'EXECUTION_NARROWED'
+  | 'EXECUTION_UNRECORDED'
+  | 'EXECUTION_UNSUPPORTED'
   | 'RUNTIME_CONTRACT_UNVERIFIED'
   | 'RUNTIME_CONTRACT_INVALID'
   | 'CAPABILITIES_CHANGED'
@@ -538,6 +540,12 @@ export interface ProjectExtensionRequest {
   readonly allowBreakingApi?: boolean | undefined;
   /** Request a wider execution mode or new capabilities. It is a request, not a grant. */
   readonly allowExecutionChange?: boolean | undefined;
+  /**
+   * How to run a release that is published for both modes (`execution: "optional"`). Without it the
+   * recorded mode is kept, and code without a recorded mode is blocked (`EXECUTION_UNRECORDED`).
+   * Naming `unsandboxed` is the request for the wider mode; the host still asks.
+   */
+  readonly execution?: ProjectExtension['execution'] | undefined;
 }
 
 export interface ProjectExtensionPlanOptions {
@@ -1052,7 +1060,7 @@ export async function planProjectExtensionUpdate(
       toVersion = distribution.version;
       toSource = sourceOf(verifiedLock);
       candidates.set(id, {bytes: candidate.bytes, lock: verifiedLock});
-      const runtime = distribution.formatVersion === 2 ? distribution.runtime : undefined;
+      const runtime = distribution.formatVersion === 1 ? undefined : distribution.runtime;
       if (runtime) {
         capabilities = Object.freeze([...runtime.capabilities]);
         dependencies = Object.freeze([...runtime.dependencies]);
@@ -1138,7 +1146,44 @@ export async function planProjectExtensionUpdate(
       }
       // Code without a Manifest entry records no execution mode, so even the same bytes must not be
       // written down as sandboxed when the publication says otherwise.
-      if (toSha !== current.sha256 || runtime || !payload.spec) {
+      if (request.execution !== undefined && distribution.execution !== 'optional') {
+        if (request.execution !== distribution.execution)
+          diagnostics.push(
+            diagnostic(
+              'EXECUTION_UNSUPPORTED',
+              'error',
+              `${distribution.version} is published to run ${distribution.execution}, not ${request.execution}.`,
+            ),
+          );
+      } else if (distribution.execution === 'optional' && !payload.spec && !request.execution) {
+        // It may have run unsandboxed, where it offers more: recording either mode would be a guess.
+        diagnostics.push(
+          diagnostic(
+            'EXECUTION_UNRECORDED',
+            'error',
+            `${distribution.version} runs sandboxed or unsandboxed, and the project does not record which one it uses. Some features may need unsandboxed execution. Choose the execution mode.`,
+          ),
+        );
+      }
+      if (distribution.execution === 'optional') {
+        execution = request.execution ?? current.execution;
+        if (execution === 'unsandboxed' && current.execution === 'sandboxed')
+          diagnostics.push(
+            diagnostic(
+              'EXECUTION_WIDENED',
+              'warning',
+              `${distribution.version} will ask to run unsandboxed, as requested. Requesting it is not permission: the host still asks.`,
+            ),
+          );
+        else if (execution === 'sandboxed' && current.execution === 'unsandboxed')
+          diagnostics.push(
+            diagnostic(
+              'EXECUTION_NARROWED',
+              'warning',
+              `${distribution.version} will run sandboxed, as requested. Features that need unsandboxed execution stop working.`,
+            ),
+          );
+      } else if (toSha !== current.sha256 || runtime || !payload.spec) {
         if (distribution.execution === 'unsandboxed' && current.execution === 'sandboxed') {
           diagnostics.push(
             diagnostic(
@@ -1294,6 +1339,8 @@ export interface ProjectExtensionUpgradeOptions extends ProjectExtensionPlanOpti
    * trust provider before it runs the new code.
    */
   readonly allowExecutionChange?: readonly string[] | undefined;
+  /** The execution mode the person chose, by ID, for releases published for both modes. */
+  readonly execution?: Readonly<Record<string, ProjectExtension['execution']>> | undefined;
   /** Plan only these IDs, e.g. the ones the person left selected. Defaults to every extension. */
   readonly only?: readonly string[] | undefined;
 }
@@ -1315,6 +1362,11 @@ export interface ProjectExtensionUpgrade {
    * capabilities: plan again with this ID in `allowExecutionChange`.
    */
   readonly needsExecutionConfirmation: boolean;
+  /**
+   * The release runs in both modes and the project records none: plan again with the mode the
+   * person chose for this ID in `execution`.
+   */
+  readonly needsExecutionChoice: boolean;
 }
 
 export interface ProjectExtensionUpgradePlan {
@@ -1339,6 +1391,7 @@ export async function planProjectExtensionUpgrades(
     format = 'remote-cacheable',
     confirmedSuggestions = [],
     allowExecutionChange = [],
+    execution = {},
     only,
     ...options
   }: ProjectExtensionUpgradeOptions = {},
@@ -1363,6 +1416,7 @@ export async function planProjectExtensionUpgrades(
         ? {reference: suggestion.reference}
         : {}),
       ...(allowExecutionChange.includes(extension.id) ? {allowExecutionChange: true} : {}),
+      ...(Object.hasOwn(execution, extension.id) ? {execution: execution[extension.id]} : {}),
     });
   }
   const plan = await planProjectExtensionUpdate(archive, project, requests, options);
@@ -1391,6 +1445,7 @@ export async function planProjectExtensionUpgrades(
       needsExecutionConfirmation:
         !request.allowExecutionChange &&
         blockedBy.some((code) => code === 'EXECUTION_WIDENED' || code === 'CAPABILITIES_CHANGED'),
+      needsExecutionChoice: blockedBy.includes('EXECUTION_UNRECORDED'),
     });
   });
   return Object.freeze({plan, upgrades: Object.freeze(upgrades)});

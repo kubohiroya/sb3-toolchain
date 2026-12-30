@@ -41,7 +41,7 @@ function published(
     runtime,
   }: {
     opcodes?: string[];
-    execution?: 'sandboxed' | 'unsandboxed';
+    execution?: 'sandboxed' | 'unsandboxed' | 'optional';
     bundle?: string;
     extensionId?: string;
     runtime?: ExtensionRuntimeDeclaration;
@@ -52,7 +52,8 @@ function published(
   const packageForExtension = extensionId === id ? packageName : `@outside-editor/${extensionId}`;
   return {
     distribution: {
-      ...(runtime ? {formatVersion: 2, runtime} : {formatVersion: 1}),
+      formatVersion: execution === 'optional' ? 3 : runtime ? 2 : 1,
+      ...(runtime ? {runtime} : {}),
       id: extensionId,
       package: packageForExtension,
       version,
@@ -63,7 +64,7 @@ function published(
       resources: {schemaVersion: 1, resources: []} as never,
       bundle: {file: 'sample.js', size: bytes.length, sha256: hex(bytes)},
       api: {file: 'extension-manifest.json', size: apiBytes.length, sha256: hex(apiBytes)},
-    },
+    } as PublishedExtension['distribution'],
     source: {
       provider: 'npm',
       package: packageForExtension,
@@ -1133,6 +1134,135 @@ describe('extensions loaded from an ordinary address', () => {
         execution: 'unsandboxed',
       });
     }
+  });
+
+  describe('a release that runs both sandboxed and unsandboxed', () => {
+    const offering = (runtime?: ExtensionRuntimeDeclaration): ProjectExtensionPlanOptions => ({
+      ...ports(),
+      resolve: async () => published('1.1.0', {execution: 'optional', runtime}),
+    });
+    const recorded = async (execution: 'sandboxed' | 'unsandboxed') => {
+      const {archive, project: input} = lockedProject();
+      const text = JSON.stringify(input).replace(
+        /("id":"sample".*?"execution":)"[a-z]+"/u,
+        `$1"${execution}"`,
+      );
+      const projectWithMode = JSON.parse(text) as typeof input;
+      expect((await listProjectExtensions(archive, projectWithMode))[0]!.execution).toBe(execution);
+      return {archive, input: projectWithMode};
+    };
+    const codes = (plan: {steps: readonly {diagnostics: readonly {code: string}[]}[]}) =>
+      plan.steps[0]!.diagnostics.map(({code}) => code).filter((code) => /^EXECUTION/u.test(code));
+
+    it.each(['sandboxed', 'unsandboxed'] as const)(
+      'keeps %s when the project records it',
+      async (execution) => {
+        const {archive, input} = await recorded(execution);
+        const plan = await planProjectExtensionUpdate(
+          archive,
+          input,
+          {[id]: {version: '1.1.0', allowExecutionChange: true}},
+          offering(),
+        );
+        expect(plan.blocked).toBe(false);
+        expect(codes(plan)).toEqual([]);
+        const result = await applyProjectExtensionUpdate(archive, input, plan);
+        // Reading it back also checks that the lock accepts the version 3 descriptor.
+        expect((await listProjectExtensions(result.archive, result.project))[0]).toMatchObject({
+          version: '1.1.0',
+          execution,
+        });
+      },
+    );
+
+    it('changes a recorded mode only when it is named', async () => {
+      for (const [from, to, code] of [
+        ['sandboxed', 'unsandboxed', 'EXECUTION_WIDENED'],
+        ['unsandboxed', 'sandboxed', 'EXECUTION_NARROWED'],
+      ] as const) {
+        const {archive, input} = await recorded(from);
+        const plan = await planProjectExtensionUpdate(
+          archive,
+          input,
+          {[id]: {version: '1.1.0', execution: to}},
+          offering(),
+        );
+        expect(plan).toMatchObject({blocked: false, steps: [{to: {execution: to}}]});
+        expect(codes(plan)).toEqual([code]);
+      }
+    });
+
+    it('asks for the mode of code that records none, and never guesses it', async () => {
+      for (const url of [cdn('1.0.0'), dataUrl(bundleOf('1.0.0'))]) {
+        const input = project(url);
+        const request = {reference: packageName, version: '1.1.0'};
+        const plan = await planProjectExtensionUpdate(
+          {},
+          input,
+          {[id]: {...request, allowExecutionChange: true}},
+          offering(),
+        );
+        expect(plan.blocked).toBe(true);
+        expect(codes(plan)).toEqual(['EXECUTION_UNRECORDED']);
+        for (const execution of ['sandboxed', 'unsandboxed'] as const) {
+          const chosen = await planProjectExtensionUpdate(
+            {},
+            input,
+            {[id]: {...request, execution}},
+            offering(),
+          );
+          const result = await applyProjectExtensionUpdate({}, input, chosen);
+          expect((await listProjectExtensions(result.archive, result.project))[0]).toMatchObject({
+            version: '1.1.0',
+            execution,
+          });
+        }
+      }
+    });
+
+    it('reports the missing choice for each extension of a one-click upgrade', async () => {
+      const input = project(cdn('1.0.0'));
+      const options = {...offering(), confirmedSuggestions: [id]};
+      const asked = await planProjectExtensionUpgrades({}, input, options);
+      expect(asked.upgrades[0]).toMatchObject({
+        blockedBy: ['EXECUTION_UNRECORDED'],
+        needsExecutionChoice: true,
+        needsExecutionConfirmation: false,
+      });
+      const chosen = await planProjectExtensionUpgrades({}, input, {
+        ...options,
+        execution: {[id]: 'unsandboxed'},
+      });
+      expect(chosen.upgrades[0]).toMatchObject({
+        upgrade: true,
+        blockedBy: [],
+        needsExecutionChoice: false,
+        step: {to: {execution: 'unsandboxed'}},
+      });
+    });
+
+    it('takes a runtime declaration from it as from version 2', async () => {
+      const {archive, input} = await recorded('unsandboxed');
+      const plan = await planProjectExtensionUpdate(
+        archive,
+        input,
+        {[id]: {version: '1.1.0', allowExecutionChange: true}},
+        offering({dependencies: [], capabilities: ['camera']}),
+      );
+      expect(plan.steps[0]!.to).toMatchObject({execution: 'unsandboxed', capabilities: ['camera']});
+    });
+
+    it('refuses a mode the release is not published for', async () => {
+      const {archive, input} = await recorded('sandboxed');
+      const plan = await planProjectExtensionUpdate(
+        archive,
+        input,
+        {[id]: {version: '1.1.0', execution: 'unsandboxed'}},
+        ports(),
+      );
+      expect(plan.blocked).toBe(true);
+      expect(codes(plan)).toEqual(['EXECUTION_UNSUPPORTED']);
+    });
   });
 
   describe('another build the package ships', () => {

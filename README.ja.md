@@ -38,7 +38,7 @@ Scratch 3およびTurboWarpの`.sb3`プロジェクトを、Gitで差分を確�
 再現可能なインストールのため、検証済みのnpmバージョンを固定します。
 
 ```bash
-pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.43.0
+pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.44.0
 ```
 
 ## クイックスタート
@@ -87,6 +87,7 @@ sb3-toolchain extensions update-sb3 project.sb3 --output updated.sb3 \
 | `--format ID=FORMAT`                                                     | 保存形式を `remote-non-cacheable`・`remote-cacheable`・`embedded-file`・`embedded-data` のどれかに変える。バイト列と SHA-256 は同じ |
 | `--reference ID=REFERENCE`                                               | 提供元を指定する。`npm-package@version\|tag`、GitHub Release のタグ URL、リポジトリ URL                                             |
 | `--url ID=URL`                                                           | 参照形式で記録するアドレス                                                                                                          |
+| `--execution ID=sandboxed\|unsandboxed`                                  | サンドボックスの内外どちらでも動く版の実行方式を選ぶ。省くと記録された方式を保ち、記録がない作品は止める                            |
 | `--allow-prerelease`・`--allow-breaking-api`・`--allow-execution-change` | 計画を止める事項を明示的に許す。先行リリース、報告された API の破壊的変更、unsandboxed 実行や追加の権限の要求                       |
 | `--json`                                                                 | 機械可読の計画と診断                                                                                                                |
 | `--yes`                                                                  | 既存の出力ファイルを確認なしで置き換える                                                                                            |
@@ -251,6 +252,7 @@ const selected = await planProjectExtensionUpgrades(archive, project, {
 - `latest-compatible` は、同じ npm パッケージまたは GitHub リポジトリが公開している安定版の一覧（`listPublishedExtensionVersions`、または `listVersions` ポート）から、`^インストール済みの版` に入る最新の版を選びます。インストール済みの版は Plus Manifest か lock、または確認済みの候補のコメントの版から得ます。分からなければ `INSTALLED_VERSION_UNKNOWN` で止めます。互換な版が無ければコードはそのまま残し（`NO_COMPATIBLE_RELEASE`）、より新しいメジャー版は知らせるだけです（`NEWER_MAJOR_AVAILABLE`）。移るには正確な版を指定します。他の検査はすべて従来どおり行います。
 - `planProjectExtensionUpgrades` は、すべての拡張について `latest-compatible` と `remote-cacheable` 形式（または `format`）を求め、拡張ごとの計画、更新になるか（`upgrade`）、止める理由のエラーコード（`blockedBy`）、未確認の候補があるか（`needsConfirmation`）を返します。止められた拡張を含む計画は適用できないため、適用する拡張を `only` に指定して計画し直します。
 - 候補の ID、API、作品が使うブロック、実行モード、リモート参照が返すバイト列を検査します。配布記述子 v2 の依存拡張と実行能力は、更新後の計画と作品に反映します。依存先が不足する場合は作品に追加するか、作品に同梱済みの拡張を同じ計画で Plus Manifest に記録します。依存先の不足・循環がある計画は適用できません。
+- サンドボックスの内外どちらでも動くと公開された版（`execution: "optional"`）では、作品に記録された実行方式を保ちます。記録がない作品は `EXECUTION_UNRECORDED` で止め、`execution`（CLI では `--execution ID=MODE`）で選ぶまで進めません。外でだけ使える機能が、気付かないうちに使えなくなるのを防ぐためです。
 - 能力の追加やサンドボックス外の実行を要求するには、`allowExecutionChange`（CLI では `--allow-execution-change`）を指定します。実行許可はホストが別途確認します。旧版の記述子から依存先と実行能力を確認できない場合は警告し、作品にその情報が記録済みならコードの更新を止めます。
 - 形式だけの変更は `@kubohiroya/turbowarp-sb3-save-format/extension-format` を使い、同じバイト列と SHA-256 を保ちます。版の変更はコードと lock を置き換え、具体的な版・URL・SHA-256 を記録します。
 - 止められた計画、計画後に変わった入力への計画、このプロセスで作っていない計画は適用しません。入力は変更せず、1つの拡張が失敗すれば何も適用しません。

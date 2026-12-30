@@ -12,8 +12,8 @@ importers:
         specifier: ^0.19.7
         version: 0.19.7
       '@kubohiroya/turbowarp-extension-manifest':
-        specifier: ^0.10.2
-        version: 0.10.2
+        specifier: ^0.12.0
+        version: 0.12.0
       '@kubohiroya/turbowarp-plus-editor-test':
         specifier: ^0.6.4
         version: 0.6.4
@@ -158,16 +158,12 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kubohiroya/turbowarp-extension-loader@0.19.6':
-    resolution: {integrity: sha512-h6ANRpsujwdJ1YNNxL7eJ6pR0imDwd3zgGiYEiIfl5oULRwn56Cc0kptzDLG1G4mStL53ITymoaS+LYDLbid0g==}
-    engines: {node: ^22.18.0 || >=24}
-
   '@kubohiroya/turbowarp-extension-loader@0.19.7':
     resolution: {integrity: sha512-Vphtd/WHtHqO8J2VwYNSmi5hHjJjfzdCPFe0Tcpp5t6ta7pfPwD2EB7BxJTHQpNL6cfEmz44XLKa0w+8AryWbg==}
     engines: {node: ^22.18.0 || >=24}
 
-  '@kubohiroya/turbowarp-extension-manifest@0.10.2':
-    resolution: {integrity: sha512-EnCeCZOUzMxSZQcWH1JTgDcvehRy5VtQ/GZYQfTZuSbMorwStfcb+26dMPUQSzSnWsSIAsOECUMZARAxFrQ+hg==}
+  '@kubohiroya/turbowarp-extension-manifest@0.12.0':
+    resolution: {integrity: sha512-z2M6kVEQm05/z35sCM1z1Wk6YhRTG7LxNw1ETEdF0UTUmEH0GG9HZhwA3tSgK39O/eNB2AcatZWtQdT5gRlbyw==}
     engines: {node: ^22.18.0 || >=24}
 
   '@kubohiroya/turbowarp-plus-editor-test@0.6.4':
@@ -1373,17 +1369,15 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kubohiroya/turbowarp-extension-loader@0.19.6': {}
-
   '@kubohiroya/turbowarp-extension-loader@0.19.7': {}
 
-  '@kubohiroya/turbowarp-extension-manifest@0.10.2': {}
+  '@kubohiroya/turbowarp-extension-manifest@0.12.0': {}
 
   '@kubohiroya/turbowarp-plus-editor-test@0.6.4': {}
 
   '@kubohiroya/turbowarp-sb3-save-format@0.8.6':
     dependencies:
-      '@kubohiroya/turbowarp-extension-loader': 0.19.6
+      '@kubohiroya/turbowarp-extension-loader': 0.19.7
       '@turbowarp/jszip': 3.12.0
 
   '@noble/hashes@2.5.1': {}

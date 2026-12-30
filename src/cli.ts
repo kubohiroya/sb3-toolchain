@@ -290,7 +290,7 @@ export function usage() {
   sb3-toolchain extensions digests INPUT.sb3 [INPUT.sb3 ...] [--json]
   sb3-toolchain extensions replace-sb3 INPUT.sb3 [--from DONOR.sb3] --output OUTPUT.sb3 [--yes]
   sb3-toolchain extensions list-sb3 INPUT.sb3 [--json]
-  sb3-toolchain extensions update-sb3 INPUT.sb3 (--output OUTPUT.sb3 | --dry-run) [--version ID=latest|latest-compatible|X.Y.Z ...] [--format ID=FORMAT ...] [--reference ID=REFERENCE ...] [--url ID=URL ...] [--allow-prerelease] [--allow-breaking-api] [--allow-execution-change] [--json] [--yes]
+  sb3-toolchain extensions update-sb3 INPUT.sb3 (--output OUTPUT.sb3 | --dry-run) [--version ID=latest|latest-compatible|X.Y.Z ...] [--format ID=FORMAT ...] [--reference ID=REFERENCE ...] [--url ID=URL ...] [--execution ID=sandboxed|unsandboxed ...] [--allow-prerelease] [--allow-breaking-api] [--allow-execution-change] [--json] [--yes]
   sb3-toolchain extensions status SOURCE_DIR
   sb3-toolchain extensions sync SOURCE_DIR [--yes]
   sb3-toolchain extensions update SOURCE_DIR [EXTENSION_ID] [--migrate-id NEW_ID] [--artifact PATH] [--api-manifest-artifact PATH] [--allow-breaking-api --yes]
@@ -349,6 +349,8 @@ Project extension updates:
   A missing or cyclic dependency blocks the whole update. An older publication without a
   runtime declaration blocks a code update when the project records dependencies or capabilities.
   --allow-execution-change lets you request unsandboxed execution or additional capabilities.
+  --execution chooses the mode of a release that runs both ways; without it the recorded mode is
+  kept, and a project that records none is blocked.
   The host still decides execution permission. Use --dry-run to inspect a plan and --json for
   machine-readable diagnostics. The input is preserved and output must use a different path.
 
@@ -856,11 +858,12 @@ function parseExtensionUpdateSb3Arguments(arguments_: string[]): ExtensionsUpdat
   let yes = false;
   const flags: {allowPrerelease?: true; allowBreakingApi?: true; allowExecutionChange?: true} = {};
   const requests: Record<string, Record<string, unknown>> = {};
-  const fields: Record<string, 'version' | 'format' | 'reference' | 'url'> = {
+  const fields: Record<string, 'version' | 'format' | 'reference' | 'url' | 'execution'> = {
     '--version': 'version',
     '--format': 'format',
     '--reference': 'reference',
     '--url': 'url',
+    '--execution': 'execution',
   };
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
@@ -874,6 +877,11 @@ function parseExtensionUpdateSb3Arguments(arguments_: string[]): ExtensionsUpdat
       const setting = value.slice(split + 1);
       if (field === 'format')
         assert(saveFormats.includes(setting), `--format must be one of ${saveFormats.join(', ')}.`);
+      if (field === 'execution')
+        assert(
+          setting === 'sandboxed' || setting === 'unsandboxed',
+          '--execution must be sandboxed or unsandboxed.',
+        );
       const request = (requests[id] ??= {});
       assert(request[field] === undefined, `${argument} may only be given once for ${id}.`);
       request[field] = setting;
