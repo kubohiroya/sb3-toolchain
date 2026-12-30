@@ -18,7 +18,8 @@ export type {ExtensionArtifactLock} from './extension-artifact-lock';
 
 const METADATA_BYTES = 256 * 1024;
 const API_BYTES = 1024 * 1024;
-const BUNDLE_BYTES = 8 * 1024 * 1024;
+/** What a project can hold (`maxExtensionBytes` in the save format): anything smaller is updatable. */
+const BUNDLE_BYTES = 16 * 1024 * 1024;
 const TARBALL_BYTES = 16 * 1024 * 1024;
 const TAR_BYTES = 48 * 1024 * 1024;
 const NPM_DIST_TAG = /^[A-Za-z][A-Za-z0-9._-]{0,127}$/u;
@@ -49,6 +50,8 @@ export interface PublishedExtension {
   readonly distribution: ExtensionDistribution;
   readonly source: PublishedExtensionSource;
   readonly sourceURL?: string;
+  /** Names of the scripts directly in `dist/`. Only an npm archive lists them. */
+  readonly scripts?: readonly string[];
   readonly bytes: Uint8Array<ArrayBuffer>;
   readonly apiBytes: Uint8Array<ArrayBuffer>;
   readonly measurements: Readonly<{
@@ -90,11 +93,12 @@ async function verify(
   artifact: DistributionArtifact,
   limit: number,
 ) {
-  if (
-    artifact.size > limit ||
-    bytes.length !== artifact.size ||
-    (await sha256(bytes)) !== artifact.sha256
-  ) {
+  if (artifact.size > limit)
+    throw new DistributionError(
+      'SIZE_LIMIT',
+      `${artifact.file} is ${artifact.size} bytes, over the ${limit} byte limit`,
+    );
+  if (bytes.length !== artifact.size || (await sha256(bytes)) !== artifact.sha256) {
     throw new DistributionError(
       'ARTIFACT_MISMATCH',
       'File size or SHA-256 does not match: ' + artifact.file,
@@ -269,6 +273,7 @@ export async function resolvePublishedExtension(
   let distribution: ExtensionDistribution;
   let source: PublishedExtensionSource;
   let sourceURL: string | undefined;
+  let scripts: readonly string[] | undefined;
   let bundle: Uint8Array<ArrayBuffer>;
   let api: Uint8Array<ArrayBuffer>;
   if (selected.provider === 'npm') {
@@ -360,6 +365,11 @@ export async function resolvePublishedExtension(
       );
     }
     bundle = read('dist/' + distribution.bundle.file);
+    scripts = [...entries.keys()].flatMap((file) =>
+      file.startsWith('package/dist/') && file.endsWith('.js')
+        ? [file.slice('package/dist/'.length)]
+        : [],
+    );
     api = read('dist/' + API_MANIFEST);
     source = {provider: 'npm', package: packageName, version, integrity};
   } else {
@@ -485,6 +495,7 @@ export async function resolvePublishedExtension(
     distribution,
     source: Object.freeze(source),
     ...(sourceURL ? {sourceURL} : {}),
+    ...(scripts ? {scripts: Object.freeze(scripts)} : {}),
     bytes: bundle,
     apiBytes: api,
     measurements: Object.freeze({

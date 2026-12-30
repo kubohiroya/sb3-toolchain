@@ -17,7 +17,7 @@ const lock = lockPublishedExtension(candidate);
 
 - npm の exact 版・dist-tag（省略時 `latest`）、GitHub の Release タグ URL、リポジトリ URL を受け付ける。npm scope や Plus カタログへの登録を条件にしない。
 - 操作開始時に正確な版／Release と commit を解決する。再取得時は前回の `candidate.source` を `expectedSource` に渡す。移動した tag、差し替えた asset、削除、integrity の変化は停止する。
-- npm archive の SHA-512 と、descriptor が指す JS／API のサイズ・SHA-256 を別々に検証する。ファイルを書き出さず、path traversal、link、重複、4,096 件を超える entry を拒否する。取得 16 MiB・展開 48 MiB の上限もある。
+- npm archive の SHA-512 と、descriptor が指す JS／API のサイズ・SHA-256 を別々に検証する。ファイルを書き出さず、path traversal、link、重複、4,096 件を超える entry を拒否する。取得 16 MiB・展開 48 MiB・拡張本体 16 MiB の上限もある。
 - GitHub は Release asset の ID・名前・digest と、確定 commit の `dist/` から取得した実バイト列を照合する。asset の直接ダウンロードへの対応を意味しない。Release に対応する `dist/` が commit に存在しない場合は利用できない。
 - Web のリポジトリ入力は最新の安定版 Release のみを対象にする。npm の repository／homepage 文字列から配布元の同一性を推定しない。Web からソースビルド、localhost、外部ビルドサービスへの経路はない。
 - `apiBytes` は検証した API manifest の元バイト列。更新比較には既存の `parseExtensionApiManifest` と `compareExtensionApiManifests` を使える。ID が変わる場合は既存の ID 移行手順も必要であり、lock の ID だけを書き換えてはいけない。

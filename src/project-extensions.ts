@@ -84,6 +84,7 @@ export type ProjectExtensionDiagnosticCode =
   | 'LOCK_INVALID'
   | 'RESOLVE_FAILED'
   | 'ID_MISMATCH'
+  | 'VARIANT_REPLACED'
   | 'PRERELEASE'
   | 'PRERELEASE_NOT_REQUESTED'
   | 'DOWNGRADE'
@@ -289,6 +290,50 @@ function suggestReferenceFromAddress(url: string): ProjectExtensionSuggestion | 
     repository,
     basis: 'address' as const,
   });
+}
+
+/** The script a jsDelivr address names. `x.min.js` is jsDelivr's own minified form of `x.js`. */
+function scriptInAddress(url: string): string | undefined {
+  const name = /\/([\w.-]+)\.js$/u.exec(url.replace(/[?#].*$/u, ''))?.[1];
+  return name && `${name.replace(/\.min$/u, '')}.js`;
+}
+
+/** How often code names this ID in a `// ID:` line, and whether its very first lines do. */
+function headersIn(bytes: Uint8Array, id: string) {
+  const text = new TextDecoder('utf-8').decode(bytes);
+  const names = (part: string) =>
+    [...part.matchAll(/^\/\/ ID:\s*(\S+)\s*$/gmu)].filter(([, named]) => named === id).length;
+  return {count: names(text), leads: names(/^(?:\/\/[^\n]*\n)*/u.exec(text)![0]) > 0};
+}
+
+/**
+ * A package can ship other builds of an extension beside the one its descriptor names, such as
+ * `x.startup-flags.js`. Only the named one can be verified and recorded, so updating a project
+ * that uses another build would quietly swap it, along with what that build turns on.
+ */
+function replacedVariant(
+  payload: ProjectPayload,
+  {distribution, source, scripts, bytes}: PublishedExtension,
+): {readonly used: string; readonly certain: boolean} | undefined {
+  const main = distribution.bundle.file;
+  const address = payload.url ? suggestReferenceFromAddress(payload.url) : undefined;
+  const samePublisher =
+    address?.package === distribution.package ||
+    (source.provider === 'github' &&
+      address?.repository === `https://github.com/${source.repository}`);
+  const used = address && samePublisher ? scriptInAddress(payload.url!) : undefined;
+  // A name the new version no longer ships may only have been renamed.
+  if (used && used !== main) return {used, certain: !scripts || scripts.includes(used)};
+  if (!payload.bytes) return undefined;
+  const now = headersIn(payload.bytes, payload.id);
+  const next = headersIn(bytes, payload.id);
+  // Code that sets startup flags is the ordinary code, header included, behind a second header.
+  if (now.count > 1 && next.count <= 1)
+    return {used: 'a build that sets startup flags', certain: true};
+  // A build that bundles more can start with their notices, but so can an older ordinary one.
+  if (now.count && !now.leads && next.leads)
+    return {used: 'what may be another build of this extension', certain: false};
+  return undefined;
 }
 
 interface CodeAccess {
@@ -1041,6 +1086,15 @@ export async function planProjectExtensionUpdate(
         );
       }
       if (toSha !== current.sha256) {
+        const variant = lock ? undefined : replacedVariant(payload, candidate);
+        if (variant)
+          diagnostics.push(
+            diagnostic(
+              'VARIANT_REPLACED',
+              variant.certain && !request.url ? 'error' : 'warning',
+              `The project uses ${variant.used}, but this update installs ${distribution.bundle.file}. What only the former turns on would stop working.${variant.certain && !request.url ? ' The code is kept; give the address of the code to install to replace it anyway.' : ''}`,
+            ),
+          );
         const next = parseExtensionApiManifest(candidate.apiBytes, {expectedId: id});
         const used = usedOpcodes(project, id);
         const removed = [...used].filter(
