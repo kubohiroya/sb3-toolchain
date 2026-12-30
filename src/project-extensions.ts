@@ -19,6 +19,10 @@
  * embedded code may name where it says it comes from; that is offered as `suggestedReference`,
  * read as text and never trusted until the caller passes it back as its own reference. No extension JavaScript is evaluated, and no result grants
  * execution: a host asks its own trust provider about the code it is going to run.
+ *
+ * An extension loaded from an ordinary address in `extensionURLs` is listed too. The project holds
+ * neither its code nor a digest, so its bytes are read from that address when a `fetch` is given,
+ * and an address on jsDelivr that names a package and version is offered as the suggestion.
  */
 
 import {gt, lt, rcompare, satisfies, valid} from 'semver';
@@ -32,6 +36,7 @@ import {
 import {
   convertSb3ExtensionFormats,
   extensionDataUrl,
+  maxExtensionBytes,
   readSb3Extensions,
   type Sb3ExtensionFormatChange,
   type Sb3ExtensionPayload,
@@ -73,6 +78,8 @@ export type ProjectExtensionDiagnosticCode =
   | 'SOURCE_UNKNOWN'
   | 'SOURCE_SUGGESTED'
   | 'LEGACY_DATA_URL'
+  | 'UNPINNED_URL'
+  | 'CODE_UNAVAILABLE'
   | 'LOCK_STALE'
   | 'LOCK_INVALID'
   | 'RESOLVE_FAILED'
@@ -115,25 +122,28 @@ export type ProjectExtensionSource =
   | Readonly<{kind: 'unknown'}>;
 
 /**
- * Where code of unknown source says it comes from, read from its leading `// Key: value` comment
- * header (`ID`, `Version`, `Repository`, `Package`) as text. It is a claim of the code, not a
+ * Where code of unknown source says it comes from: read from its leading `// Key: value` comment
+ * header (`ID`, `Version`, `Repository`, `Package`) as text, or, for an ordinary address in
+ * `extensionURLs`, from the package and version a jsDelivr address names. It is a claim, not a
  * verified source: only a caller that passes `reference` back in a request makes it one, and the
  * candidate it resolves is then verified like any named reference.
  */
 export interface ProjectExtensionSuggestion {
-  /** The npm package if the header names one, otherwise the GitHub repository URL. */
+  /** The npm package if one is named, otherwise the GitHub repository URL. */
   readonly reference: string;
-  /** The exact version the header declares, if it declares a valid one. */
+  /** The exact version the header or address names, if it is a valid one. */
   readonly version?: string;
   readonly package?: string;
   readonly repository?: string;
-  readonly basis: 'code-header';
+  readonly basis: 'code-header' | 'address';
 }
 
 export interface ProjectExtension {
   readonly id: string;
+  /** An ordinary address in `extensionURLs` is `remote-cacheable` with an `UNPINNED_URL` note. */
   readonly format: Sb3SaveFormat;
-  readonly sha256: string;
+  /** Absent only for an ordinary address whose code was not, or could not be, read. */
+  readonly sha256?: string;
   /** Size of the code the SB3 holds; absent for a reference. */
   readonly byteLength?: number;
   readonly url?: string;
@@ -142,13 +152,18 @@ export interface ProjectExtension {
   readonly capabilities: readonly string[];
   readonly dependencies: readonly string[];
   readonly source: ProjectExtensionSource;
-  /** Present only when `source` is unknown and the embedded code's header names a source. */
+  /** Present only when `source` is unknown and the code's header or its address names a source. */
   readonly suggestedReference?: ProjectExtensionSuggestion;
   readonly diagnostics: readonly ProjectExtensionDiagnostic[];
 }
 
+type ProjectPayload = Sb3ExtensionPayload & {
+  /** Loaded from an ordinary address: the project records no digest and no execution mode. */
+  readonly unpinned?: boolean;
+};
+
 interface ReadState {
-  readonly payloads: readonly Sb3ExtensionPayload[];
+  readonly payloads: readonly ProjectPayload[];
   readonly locks: ReadonlyMap<string, ExtensionArtifactLock>;
   readonly extensions: readonly ProjectExtension[];
 }
@@ -246,8 +261,113 @@ export function suggestReferenceFromCode(
   });
 }
 
-async function read(archive: ProjectArchive, project: ProjectDocument): Promise<ReadState> {
-  const payloads = await readSb3Extensions(archive, project);
+const JSDELIVR_NPM =
+  /^https:\/\/cdn\.jsdelivr\.net\/npm\/((?:@[^/@]+\/)?[^/@]+)(?:@([^/]+))?(?:\/|$)/u;
+const JSDELIVR_GITHUB =
+  /^https:\/\/cdn\.jsdelivr\.net\/gh\/([\w-]+)\/([\w.-]+)(?:@([^/]+))?(?:\/|$)/u;
+
+/** The package or repository, and the exact version, that a jsDelivr address names. */
+function suggestReferenceFromAddress(url: string): ProjectExtensionSuggestion | undefined {
+  const exact = (value: string | undefined) => {
+    const version = value?.replace(/^v/u, '');
+    return version && valid(version) === version ? {version} : {};
+  };
+  const npm = JSDELIVR_NPM.exec(url);
+  if (npm && NPM_PACKAGE.test(npm[1]!))
+    return Object.freeze({
+      reference: npm[1]!,
+      ...exact(npm[2]),
+      package: npm[1]!,
+      basis: 'address' as const,
+    });
+  const github = JSDELIVR_GITHUB.exec(url);
+  if (!github || github[2] === '.' || github[2] === '..') return undefined;
+  const repository = `https://github.com/${github[1]}/${github[2]}`;
+  return Object.freeze({
+    reference: repository,
+    ...exact(github[3]),
+    repository,
+    basis: 'address' as const,
+  });
+}
+
+interface CodeAccess {
+  readonly fetch?: typeof fetch | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
+/** The code an ordinary address serves now, or undefined when it cannot be read. */
+async function readAddress(
+  url: string,
+  {fetch: fetchBytes, signal, timeoutMs = 30_000}: CodeAccess,
+): Promise<Uint8Array | undefined> {
+  if (!fetchBytes || !url.startsWith('https://')) return undefined;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  try {
+    const response = await fetchBytes(url, {
+      redirect: 'error',
+      credentials: 'omit',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!response.ok) return undefined;
+    if (Number(response.headers.get('content-length')) > maxExtensionBytes) return undefined;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return bytes.byteLength && bytes.byteLength <= maxExtensionBytes ? bytes : undefined;
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
+/**
+ * The declared extensions the project loads from an ordinary http(s) address. The save-format
+ * reader leaves them out, because a project holds no bytes and no digest for them.
+ */
+async function readUnpinned(
+  project: ProjectDocument,
+  carried: readonly Sb3ExtensionPayload[],
+  access: CodeAccess,
+): Promise<readonly ProjectPayload[]> {
+  const urls = isRecord(project.extensionURLs) ? project.extensionURLs : {};
+  const known = new Set(carried.map(({id}) => id));
+  const declared = new Set<unknown>(Array.isArray(project.extensions) ? project.extensions : []);
+  return Promise.all(
+    Object.entries(urls).flatMap(([id, url]) =>
+      typeof url === 'string' && /^https?:\/\//iu.test(url) && declared.has(id) && !known.has(id)
+        ? [
+            readAddress(url, access).then((bytes): ProjectPayload => ({
+              id,
+              format: 'remote-cacheable',
+              url,
+              unpinned: true,
+              ...(bytes ? {bytes, sha256: artifactSHA256(bytes)} : {}),
+            })),
+          ]
+        : [],
+    ),
+  );
+}
+
+/** An address that names an exact version says which code it serves better than its header does. */
+function suggestionFor(payload: ProjectPayload): ProjectExtensionSuggestion | undefined {
+  const address =
+    payload.unpinned && payload.url ? suggestReferenceFromAddress(payload.url) : undefined;
+  if (address?.version) return address;
+  const header = payload.bytes ? suggestReferenceFromCode(payload.bytes, payload.id) : undefined;
+  return header ?? address;
+}
+
+async function read(
+  archive: ProjectArchive,
+  project: ProjectDocument,
+  access: CodeAccess = {},
+): Promise<ReadState> {
+  const carried = await readSb3Extensions(archive, project);
+  const payloads: readonly ProjectPayload[] = [
+    ...carried,
+    ...(await readUnpinned(project, carried, access)),
+  ];
   const {locks: recorded, invalid} = readLocks(archive);
   const locks = new Map<string, ExtensionArtifactLock>();
   const extensions = payloads.map((payload): ProjectExtension => {
@@ -260,7 +380,15 @@ async function read(archive: ProjectArchive, project: ProjectDocument): Promise<
           `The extension locks attachment was not read: ${invalid}`,
         ),
       );
-    if (!payload.spec)
+    if (payload.unpinned)
+      diagnostics.push(
+        diagnostic(
+          'UNPINNED_URL',
+          'info',
+          'Loaded from an ordinary address; the project records no digest, source, version or execution mode.',
+        ),
+      );
+    else if (!payload.spec)
       diagnostics.push(
         diagnostic(
           'LEGACY_DATA_URL',
@@ -271,7 +399,7 @@ async function read(archive: ProjectArchive, project: ProjectDocument): Promise<
     let lock = recorded.get(payload.id);
     // A lock describes one set of bytes. If the project now holds other bytes, the lock says
     // nothing about where they came from.
-    if (lock && lock.bundleSHA256 !== payload.sha256) {
+    if (lock && payload.sha256 !== undefined && lock.bundleSHA256 !== payload.sha256) {
       diagnostics.push(
         diagnostic(
           'LOCK_STALE',
@@ -281,12 +409,11 @@ async function read(archive: ProjectArchive, project: ProjectDocument): Promise<
       );
       lock = undefined;
     }
+    // Unread code cannot be matched to a lock.
+    if (payload.sha256 === undefined) lock = undefined;
     if (lock) locks.set(payload.id, lock);
     const source = sourceOf(lock);
-    const suggestion =
-      source.kind === 'unknown' && payload.bytes
-        ? suggestReferenceFromCode(payload.bytes, payload.id)
-        : undefined;
+    const suggestion = source.kind === 'unknown' ? suggestionFor(payload) : undefined;
     if (source.kind === 'unknown')
       diagnostics.push(
         diagnostic(
@@ -300,14 +427,14 @@ async function read(archive: ProjectArchive, project: ProjectDocument): Promise<
         diagnostic(
           'SOURCE_SUGGESTED',
           'info',
-          `The code's own header says it is ${suggestion.reference}${suggestion.version ? ` ${suggestion.version}` : ''}. Confirm it to use it as the reference.`,
+          `${suggestion.basis === 'address' ? 'The address' : "The code's own header"} says it is ${suggestion.reference}${suggestion.version ? ` ${suggestion.version}` : ''}. Confirm it to use it as the reference.`,
         ),
       );
     return Object.freeze({
       id: payload.id,
       format: payload.format,
-      sha256: payload.sha256!,
-      ...(payload.bytes ? {byteLength: payload.bytes.byteLength} : {}),
+      ...(payload.sha256 ? {sha256: payload.sha256} : {}),
+      ...(payload.bytes && !payload.unpinned ? {byteLength: payload.bytes.byteLength} : {}),
       ...(payload.url ? {url: payload.url} : {}),
       ...(payload.spec?.version ? {version: payload.spec.version} : {}),
       execution: payload.spec?.execution ?? 'sandboxed',
@@ -321,12 +448,23 @@ async function read(archive: ProjectArchive, project: ProjectDocument): Promise<
   return {payloads, locks, extensions: Object.freeze(extensions)};
 }
 
+export interface ProjectExtensionListOptions {
+  /**
+   * Reads the code of extensions the project loads from an ordinary address, for their digest and
+   * header. Without it nothing is fetched and those extensions are listed without `sha256`.
+   */
+  readonly fetch?: typeof fetch | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
 /** Every extension the project uses, with what its own records say about it. */
 export async function listProjectExtensions(
   archive: ProjectArchive,
   project: ProjectDocument,
+  options: ProjectExtensionListOptions = {},
 ): Promise<readonly ProjectExtension[]> {
-  return (await read(archive, project)).extensions;
+  return (await read(archive, project, options)).extensions;
 }
 
 /** What to do with one extension. Leaving `version` out keeps the current code. */
@@ -400,14 +538,16 @@ export interface ProjectExtensionPlanStep {
   readonly change: ProjectExtensionChange;
   readonly from: Readonly<{
     format: Sb3SaveFormat;
-    sha256: string;
+    /** Absent when the code of an ordinary address could not be read. */
+    sha256?: string;
     version?: string;
     source: ProjectExtensionSource;
   }> &
     ProjectExtensionRuntime;
   readonly to: Readonly<{
     format: Sb3SaveFormat;
-    sha256: string;
+    /** Absent when the code of an ordinary address could not be read. */
+    sha256?: string;
     version?: string;
     url?: string;
     source: ProjectExtensionSource;
@@ -624,7 +764,8 @@ function validatePlannedDependencies(payloads: readonly Sb3ExtensionPayload[], s
     specs.set(id, {
       id,
       source: {type: 'embedded-data'},
-      sha256: to.sha256,
+      // Only an unchanged step can lack a digest.
+      sha256: to.sha256!,
       execution: to.execution,
       capabilities: to.capabilities,
       dependencies: to.dependencies,
@@ -684,7 +825,9 @@ export async function planProjectExtensionUpdate(
     timeoutMs = 30_000,
   }: ProjectExtensionPlanOptions = {},
 ): Promise<ProjectExtensionPlan> {
-  const state = await read(archive, project);
+  const access = {fetch: fetchBytes, signal, timeoutMs};
+  const state = await read(archive, project, access);
+  const payloadOf = new Map(state.payloads.map((payload) => [payload.id, payload]));
   const byId = new Map(state.extensions.map((extension) => [extension.id, extension]));
   const drafts: DraftStep[] = [];
   const candidates = new Map<string, PlannedPublication>();
@@ -705,6 +848,7 @@ export async function planProjectExtensionUpdate(
     const diagnostics: ProjectExtensionDiagnostic[] = [];
     const lock = state.locks.get(id);
     const targetFormat = request.format ?? current.format;
+    const payload = payloadOf.get(id)!;
     let apiChanges: ExtensionApiCompatibilityChange[] = [];
     let candidate: PublishedExtension | undefined;
     let reference: string | undefined;
@@ -718,7 +862,7 @@ export async function planProjectExtensionUpdate(
           'error',
           current.suggestedReference?.version &&
             !confirmsSuggestion(request, current.suggestedReference)
-            ? `The installed version is not recorded. The code's header says ${current.suggestedReference.version}; confirm ${current.suggestedReference.reference} as the reference to use it.`
+            ? `The installed version is not recorded. The ${current.suggestedReference.basis === 'address' ? 'address' : "code's header"} says ${current.suggestedReference.version}; confirm ${current.suggestedReference.reference} as the reference to use it.`
             : 'The installed version is not recorded, so a compatible release cannot be chosen. Name an exact version.',
         ),
       );
@@ -938,7 +1082,9 @@ export async function planProjectExtensionUpdate(
           );
         }
       }
-      if (toSha !== current.sha256 || runtime) {
+      // Code without a Manifest entry records no execution mode, so even the same bytes must not be
+      // written down as sandboxed when the publication says otherwise.
+      if (toSha !== current.sha256 || runtime || !payload.spec) {
         if (distribution.execution === 'unsandboxed' && current.execution === 'sandboxed') {
           diagnostics.push(
             diagnostic(
@@ -997,13 +1143,21 @@ export async function planProjectExtensionUpdate(
         );
     }
     const formatChanges = targetFormat !== current.format;
+    if (payload.unpinned && formatChanges && !candidate)
+      diagnostics.push(
+        diagnostic(
+          'CODE_UNAVAILABLE',
+          'error',
+          'The project records no digest or execution mode for this address. Name a published reference and version to change its stored form.',
+        ),
+      );
     if (
       url &&
       isReference(targetFormat) &&
       (formatChanges || versionChanges || url !== current.url)
     ) {
       if (verifyRemote) {
-        const problem = await verifyAddress(url, toSha, fetchBytes, timeoutMs, signal);
+        const problem = await verifyAddress(url, toSha!, fetchBytes, timeoutMs, signal);
         if (problem !== undefined)
           diagnostics.push(
             diagnostic(
@@ -1034,7 +1188,7 @@ export async function planProjectExtensionUpdate(
       change,
       from: Object.freeze({
         format: current.format,
-        sha256: current.sha256,
+        ...(current.sha256 ? {sha256: current.sha256} : {}),
         ...(current.version ? {version: current.version} : {}),
         source: current.source,
         execution: current.execution,
@@ -1043,7 +1197,7 @@ export async function planProjectExtensionUpdate(
       }),
       to: Object.freeze({
         format: targetFormat,
-        sha256: toSha,
+        ...(toSha ? {sha256: toSha} : {}),
         ...(toVersion ? {version: toVersion} : {}),
         ...(url ? {url} : {}),
         source: toSource,
@@ -1135,7 +1289,12 @@ export async function planProjectExtensionUpgrades(
     ...options
   }: ProjectExtensionUpgradeOptions = {},
 ): Promise<ProjectExtensionUpgradePlan> {
-  const extensions = await listProjectExtensions(archive, project);
+  const {fetch: fetchBytes = globalThis.fetch, signal, timeoutMs} = options;
+  const extensions = await listProjectExtensions(archive, project, {
+    fetch: fetchBytes,
+    signal,
+    timeoutMs,
+  });
   for (const id of only ?? [])
     if (!extensions.some((extension) => extension.id === id))
       throw new ProjectExtensionError(`Extension ${id} is not used by this project.`, 'NOT_USED');
@@ -1256,7 +1415,18 @@ export async function applyProjectExtensionUpdate(
     if ((step.change === 'format' || step.change === 'source') && sameRuntime(step.from, step.to)) {
       // A selected legacy data extension can satisfy another step's dependency. Give it a
       // Manifest entry before conversion so the loader sees the whole plan together.
-      if (!payload.spec && required.has(step.id))
+      if (payload.unpinned) {
+        // From here on it is a pinned reference; the ordinary address must not stay beside it.
+        delete urls[step.id];
+        specs.push({
+          id: step.id,
+          source: {type: 'remote-cacheable', url: payload.url},
+          execution: step.from.execution,
+          sha256: step.to.sha256,
+          capabilities: step.from.capabilities,
+          dependencies: step.from.dependencies,
+        });
+      } else if (!payload.spec && required.has(step.id))
         specs.push({
           id: step.id,
           source: {type: 'embedded-data'},
