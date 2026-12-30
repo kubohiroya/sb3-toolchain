@@ -976,3 +976,162 @@ describe('latest compatible upgrades', () => {
     expect(sample).toMatchObject({version: '1.2.0', execution: 'unsandboxed'});
   });
 });
+
+describe('extensions loaded from an ordinary address', () => {
+  const project = (url: string, blocks: Record<string, unknown> = {a: {opcode: 'sample_go'}}) => ({
+    targets: [{isStage: true, blocks}],
+    extensions: [id],
+    extensionURLs: {[id]: url},
+  });
+
+  it('lists them offline, with the package and version a jsDelivr address names', async () => {
+    const [sample] = await listProjectExtensions({}, project(cdn('1.0.0')));
+    expect(sample).toMatchObject({
+      id,
+      format: 'remote-cacheable',
+      url: cdn('1.0.0'),
+      source: {kind: 'unknown'},
+      suggestedReference: {reference: packageName, version: '1.0.0', basis: 'address'},
+    });
+    expect(sample).not.toHaveProperty('sha256');
+    expect(sample!.diagnostics.map(({code}) => code)).toEqual([
+      'UNPINNED_URL',
+      'SOURCE_UNKNOWN',
+      'SOURCE_SUGGESTED',
+    ]);
+  });
+
+  it('reads the digest when a fetch is given, and still lists code it cannot read', async () => {
+    const {fetch} = ports();
+    const [read] = await listProjectExtensions({}, project(cdn('1.0.0')), {fetch});
+    expect(read).toMatchObject({sha256: hex(bundleOf('1.0.0'))});
+    expect(read).not.toHaveProperty('byteLength');
+    for (const url of ['https://example.test/sample.js', 'http://localhost:8000/sample.js']) {
+      const [unread] = await listProjectExtensions({}, project(url), {fetch});
+      expect(unread).toMatchObject({id, url});
+      expect(unread).not.toHaveProperty('sha256');
+      expect(unread).not.toHaveProperty('suggestedReference');
+    }
+  });
+
+  it('names a version only from an exact one, and a repository from a GitHub address', async () => {
+    const suggestion = async (url: string) =>
+      (await listProjectExtensions({}, project(url)))[0]!.suggestedReference;
+    const npm = 'https://cdn.jsdelivr.net/npm/';
+    expect(await suggestion(`${npm}${packageName}@latest/dist/sample.js`)).toEqual({
+      reference: packageName,
+      package: packageName,
+      basis: 'address',
+    });
+    expect(await suggestion('https://cdn.jsdelivr.net/gh/o/r@v1.2.3/sample.js')).toMatchObject({
+      reference: 'https://github.com/o/r',
+      version: '1.2.3',
+    });
+    expect(await suggestion(`https://example.test/npm/${packageName}@1.0.0/sample.js`)).toBe(
+      undefined,
+    );
+  });
+
+  it('leaves out an address whose extension the project does not declare', async () => {
+    expect(
+      await listProjectExtensions({}, {...project(cdn('1.0.0')), extensions: []}),
+    ).toHaveLength(0);
+  });
+
+  it('upgrades within the compatible range only after the address is confirmed', async () => {
+    const input = project(cdn('1.0.0'));
+    const before = await planProjectExtensionUpgrades({}, input, ports());
+    expect(before.upgrades[0]).toMatchObject({
+      needsConfirmation: true,
+      blockedBy: ['INSTALLED_VERSION_UNKNOWN'],
+    });
+    const {plan, upgrades} = await planProjectExtensionUpgrades({}, input, {
+      ...ports(),
+      confirmedSuggestions: [id],
+    });
+    expect(upgrades[0]).toMatchObject({upgrade: true, blockedBy: []});
+    const result = await applyProjectExtensionUpdate({}, input, plan);
+    expect(result.project.extensionURLs).toEqual({});
+    const [after] = await listProjectExtensions(result.archive, result.project);
+    expect(after).toMatchObject({
+      version: '1.1.0',
+      format: 'remote-cacheable',
+      url: cdn('1.1.0'),
+      sha256: hex(bundleOf('1.1.0')),
+      source: {kind: 'npm', version: '1.1.0'},
+    });
+    expect(input.extensionURLs).toEqual({[id]: cdn('1.0.0')});
+  });
+
+  it('updates to an exact version even when the present code cannot be read', async () => {
+    const input = project('https://example.test/gone.js');
+    const plan = await planProjectExtensionUpdate(
+      {},
+      input,
+      {[id]: {reference: packageName, version: '1.1.0'}},
+      ports(),
+    );
+    expect(plan).toMatchObject({blocked: false, steps: [{change: 'version'}]});
+    expect(plan.steps[0]!.from).not.toHaveProperty('sha256');
+    const result = await applyProjectExtensionUpdate({}, input, plan);
+    expect((await listProjectExtensions(result.archive, result.project))[0]).toMatchObject({
+      version: '1.1.0',
+    });
+  });
+
+  it('pins or embeds the same code once its version is named', async () => {
+    const input = project(cdn('1.0.0'));
+    for (const format of ['remote-cacheable', 'embedded-file'] as const) {
+      const options = ports();
+      const plan = await planProjectExtensionUpdate(
+        {},
+        input,
+        {[id]: {reference: packageName, version: '1.0.0', format}},
+        options,
+      );
+      expect(plan).toMatchObject({blocked: false});
+      const result = await applyProjectExtensionUpdate({}, input, plan, {fetch: options.fetch});
+      expect(result.project.extensionURLs).toEqual({});
+      expect((await listProjectExtensions(result.archive, result.project))[0]).toMatchObject({
+        version: '1.0.0',
+        format,
+        sha256: hex(bundleOf('1.0.0')),
+      });
+    }
+  });
+
+  it('does not guess how unidentified code runs in order to embed it', async () => {
+    const plan = await planProjectExtensionUpdate(
+      {},
+      project(cdn('1.0.0')),
+      {[id]: {format: 'embedded-file'}},
+      ports(),
+    );
+    expect(plan.blocked).toBe(true);
+    expect(plan.steps[0]!.diagnostics.map(({code}) => code)).toContain('CODE_UNAVAILABLE');
+  });
+
+  it('asks before recording unsandboxed code whose execution mode was never recorded', async () => {
+    const code = bundleOf('3.0.0');
+    for (const url of [cdn('3.0.0'), dataUrl(code)]) {
+      const input = project(url);
+      const request = {reference: packageName, version: '3.0.0'};
+      const plan = await planProjectExtensionUpdate({}, input, {[id]: request}, ports());
+      expect(plan.steps[0]!.diagnostics.map(({code: found}) => found)).toContain(
+        'EXECUTION_WIDENED',
+      );
+      expect(plan.blocked).toBe(true);
+      const allowed = await planProjectExtensionUpdate(
+        {},
+        input,
+        {[id]: {...request, allowExecutionChange: true}},
+        ports(),
+      );
+      const result = await applyProjectExtensionUpdate({}, input, allowed);
+      expect((await listProjectExtensions(result.archive, result.project))[0]).toMatchObject({
+        version: '3.0.0',
+        execution: 'unsandboxed',
+      });
+    }
+  });
+});
