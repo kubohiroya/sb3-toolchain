@@ -115,6 +115,8 @@ it('reads requests per extension and refuses ambiguous ones', () => {
       'a=embedded-data',
       '--reference',
       'b=npm:pkg',
+      '--execution',
+      'b=unsandboxed',
       '--allow-prerelease',
       '--dry-run',
     ]),
@@ -122,7 +124,7 @@ it('reads requests per extension and refuses ambiguous ones', () => {
     action: 'update-sb3',
     requests: {
       a: {version: 'latest', format: 'embedded-data', allowPrerelease: true},
-      b: {reference: 'npm:pkg'},
+      b: {reference: 'npm:pkg', execution: 'unsandboxed'},
     },
   });
   expect(() =>
@@ -131,6 +133,9 @@ it('reads requests per extension and refuses ambiguous ones', () => {
   expect(() =>
     parseCliArguments(['extensions', 'update-sb3', 'in.sb3', '--format', 'a=zip', '--dry-run']),
   ).toThrow(/--format/u);
+  expect(() =>
+    parseCliArguments(['extensions', 'update-sb3', 'in.sb3', '--execution', 'a=any', '--dry-run']),
+  ).toThrow(/--execution/u);
   expect(() => parseCliArguments(['extensions', 'update-sb3', 'in.sb3', '--dry-run'])).toThrow(
     /at least one/u,
   );

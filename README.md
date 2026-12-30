@@ -41,7 +41,7 @@ expanded sources and rebuilding bit-for-bit identical SB3 files from the same in
 Pin the verified npm version for reproducible installation.
 
 ```bash
-pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.43.0
+pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.44.0
 ```
 
 ## Quick start
@@ -92,6 +92,7 @@ sb3-toolchain extensions update-sb3 project.sb3 --output updated.sb3 \
 | `--format ID=FORMAT`                                                     | Change the stored form: `remote-non-cacheable`, `remote-cacheable`, `embedded-file` or `embedded-data`. The bytes and SHA-256 stay the same                          |
 | `--reference ID=REFERENCE`                                               | Name the source: `npm-package@version\|tag`, a GitHub Release tag URL or a repository URL                                                                            |
 | `--url ID=URL`                                                           | The address to record for a reference form                                                                                                                           |
+| `--execution ID=sandboxed\|unsandboxed`                                  | The mode of a release that is published for both; without it the recorded mode is kept, and a project that records none is blocked                                   |
 | `--allow-prerelease`, `--allow-breaking-api`, `--allow-execution-change` | Opt in to what would otherwise block the plan: a prerelease, a reported breaking API change, or a request for unsandboxed execution or added capabilities            |
 | `--json`                                                                 | Machine-readable plan and diagnostics                                                                                                                                |
 | `--yes`                                                                  | Replace an existing output file without asking                                                                                                                       |
@@ -286,6 +287,9 @@ const selected = await planProjectExtensionUpgrades(archive, project, {
 - Planning checks the candidate ID, API, blocks in use, execution mode, and the bytes at a new
   reference address. Declared dependencies and capabilities from a v2 distribution descriptor
   become part of the plan and result. Missing or cyclic dependencies block the entire plan.
+- A release published for both modes (`execution: "optional"`) keeps the mode the project records.
+  If the project records none, the step is blocked with `EXECUTION_UNRECORDED` until the author
+  chooses with `execution` (CLI `--execution ID=MODE`): some features may need unsandboxed use.
 - `allowExecutionChange` (CLI `--allow-execution-change`) lets the author request unsandboxed
   execution or added capabilities. The host still decides whether the extension may run. An older
   descriptor without a runtime declaration warns during code updates, and blocks the update if
