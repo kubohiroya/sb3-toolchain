@@ -1134,4 +1134,89 @@ describe('extensions loaded from an ordinary address', () => {
       });
     }
   });
+
+  describe('another build the package ships', () => {
+    const variant = (version: string) =>
+      cdn(version).replace('sample.js', 'sample.startup-flags.js');
+    const flagged = (version: string) =>
+      `// ID: ${id}\n// Version: ${version}\n// Package: ${packageName}\n\n(() => { const flags = {"X":true};\n${bundleOf(version)}})();\n`;
+    const shipping = (scripts?: string[]): ProjectExtensionPlanOptions => {
+      const options = ports();
+      return {
+        ...options,
+        resolve: async (reference, signal) => ({
+          ...(await options.resolve!(reference, signal)),
+          ...(scripts ? {scripts} : {}),
+        }),
+      };
+    };
+    const found = async (
+      url: string,
+      options: ProjectExtensionPlanOptions,
+      request: Record<string, unknown> = {},
+    ) => {
+      const plan = await planProjectExtensionUpdate(
+        {},
+        project(url),
+        {[id]: {reference: packageName, version: '1.1.0', ...request}},
+        options,
+      );
+      const {severity, message} =
+        plan.steps[0]!.diagnostics.find(({code}) => code === 'VARIANT_REPLACED') ?? {};
+      return {blocked: plan.blocked, severity, message};
+    };
+
+    it('is not quietly replaced by the ordinary one in an upgrade', async () => {
+      const {upgrades} = await planProjectExtensionUpgrades({}, project(variant('1.0.0')), {
+        ...shipping(['sample.js', 'sample.startup-flags.js']),
+        confirmedSuggestions: [id],
+      });
+      expect(upgrades[0]).toMatchObject({blockedBy: ['VARIANT_REPLACED']});
+    });
+
+    it('is replaced only when the address of the code to install is given', async () => {
+      const options = shipping(['sample.js', 'sample.startup-flags.js']);
+      const stopped = await found(variant('1.0.0'), options);
+      expect(stopped).toMatchObject({blocked: true, severity: 'error'});
+      expect(stopped.message).toContain('sample.startup-flags.js');
+      expect(await found(variant('1.0.0'), options, {url: cdn('1.1.0')})).toMatchObject({
+        blocked: false,
+        severity: 'warning',
+      });
+    });
+
+    it('stops when the files are unknown, and only warns when the name is gone', async () => {
+      expect(await found(variant('1.0.0'), shipping())).toMatchObject({severity: 'error'});
+      expect(await found(variant('1.0.0'), shipping(['sample.js']))).toMatchObject({
+        blocked: false,
+        severity: 'warning',
+      });
+    });
+
+    it('is recognized in an embedded copy that sets startup flags', async () => {
+      expect(await found(dataUrl(flagged('1.0.0')), shipping(['sample.js']))).toMatchObject({
+        blocked: true,
+        severity: 'error',
+      });
+    });
+
+    it('is suspected in an embedded copy whose header follows other notices', async () => {
+      const bundled = `/*! @license\nThird-party notices\n*/\n${bundleOf('1.0.0')}`;
+      expect(await found(dataUrl(bundled), shipping(['sample.js']))).toMatchObject({
+        blocked: false,
+        severity: 'warning',
+      });
+    });
+
+    it('says nothing about the ordinary build or a move to another package', async () => {
+      const options = shipping(['sample.js', 'sample.startup-flags.js']);
+      for (const url of [
+        cdn('1.0.0'),
+        cdn('1.0.0').replace('.js', '.min.js'),
+        dataUrl(bundleOf('1.0.0')),
+        'https://cdn.jsdelivr.net/npm/@elsewhere/sample@1.0.0/dist/other.js',
+      ])
+        expect(await found(url, options)).toEqual({blocked: false});
+    });
+  });
 });

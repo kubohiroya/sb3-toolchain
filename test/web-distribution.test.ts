@@ -2,6 +2,7 @@
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import type {ExtensionRuntimeDeclaration} from '@kubohiroya/turbowarp-extension-manifest/distribution';
+import {maxExtensionBytes} from '@kubohiroya/turbowarp-sb3-save-format/extension-format';
 import {describe, expect, it, vi} from 'vitest';
 import {listPublishedExtensionVersions, resolvePublishedExtension} from '../src/web-distribution';
 import {
@@ -392,6 +393,22 @@ describe('published extension resolution', () => {
       resolvePublishedExtension(packageName + '@' + version, {fetchImpl}),
     ).rejects.toMatchObject({code: 'NPM_METADATA'});
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes a bundle as large as a project can hold, and names the limit beyond it', async () => {
+    const sized = (size: number) => bundle + ' '.repeat(size - bundle.length);
+    const reference = packageName + '@' + version;
+    const largest = sized(maxExtensionBytes);
+    const candidate = await resolvePublishedExtension(
+      reference,
+      npmFixture(largest, false, largest),
+    );
+    expect(candidate.bytes).toHaveLength(maxExtensionBytes);
+    expect(candidate.scripts).toEqual(['sample.js']);
+    const larger = sized(maxExtensionBytes + 1);
+    await expect(
+      resolvePublishedExtension(reference, npmFixture(larger, false, larger)),
+    ).rejects.toMatchObject({code: 'SIZE_LIMIT'});
   });
 
   it('rejects tarball and artifact integrity mismatches independently', async () => {
