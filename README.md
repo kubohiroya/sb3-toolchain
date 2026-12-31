@@ -41,7 +41,7 @@ expanded sources and rebuilding bit-for-bit identical SB3 files from the same in
 Pin the verified npm version for reproducible installation.
 
 ```bash
-pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.44.1
+pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.45.0
 ```
 
 ## Quick start
@@ -269,6 +269,10 @@ const selected = await planProjectExtensionUpgrades(archive, project, {
   `// Package: NPM-NAME`) and names the package or repository it claims, only when the header ID
   is the project's extension ID. It is a suggestion: it becomes a reference only when the caller
   passes it back as `reference`, and the candidate is then verified like any other.
+- Given `locatePublished`, code whose version neither the project, its address nor its header names
+  is looked up by ID and SHA-256. The host returns the exact jsDelivr address that published the
+  same bytes, having compared them itself. That release is returned in `suggestedReference`
+  (`basis: 'published-code'`, `SOURCE_IDENTIFIED`) and is used without a confirmation.
 - An extension loaded from an ordinary address in `extensionURLs` is returned with an
   `UNPINNED_URL` note. A jsDelivr address names its package or repository and version in
   `suggestedReference` (`basis: 'address'`). `listProjectExtensions` reads the code only when given

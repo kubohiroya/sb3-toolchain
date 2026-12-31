@@ -878,6 +878,98 @@ describe('latest compatible upgrades', () => {
     expect((await check({})).blocked).toBe(false);
   });
 
+  it('identifies code without a version header by the release that published the same bytes', async () => {
+    const {archive, project} = stampedProject('// Description: names no version');
+    const [listed] = await listProjectExtensions(archive, project);
+    expect(listed!.suggestedReference).toBe(undefined);
+    const asked: string[] = [];
+    const options = {
+      ...ports(),
+      locatePublished: async (code: {id: string; sha256: string}) => {
+        asked.push(code.id);
+        return code.id === id && code.sha256 === listed!.sha256 ? cdn('1.0.0') : undefined;
+      },
+    };
+    const [sample, other] = await listProjectExtensions(archive, project, options);
+    expect(asked.sort()).toEqual(['other', id]);
+    expect(sample!.suggestedReference).toEqual({
+      reference: packageName,
+      package: packageName,
+      version: '1.0.0',
+      basis: 'published-code',
+    });
+    const codes = sample!.diagnostics.map((item) => item.code);
+    expect(codes).toContain('SOURCE_IDENTIFIED');
+    expect(codes).not.toContain('SOURCE_UNKNOWN');
+    expect(codes).not.toContain('SOURCE_SUGGESTED');
+    expect(other!.suggestedReference).toBe(undefined);
+
+    // Nothing is claimed, so nothing needs the person's confirmation.
+    const selected = await planProjectExtensionUpgrades(archive, project, {...options, only: [id]});
+    expect(selected.upgrades[0]).toMatchObject({
+      upgrade: true,
+      blockedBy: [],
+      needsConfirmation: false,
+      step: {to: {version: '1.1.0', format: 'remote-cacheable'}},
+    });
+    const single = {[id]: {version: 'latest-compatible', format: 'remote-cacheable'}} as const;
+    const plan = await planProjectExtensionUpdate(archive, project, single, options);
+    expect(plan.steps[0]).toMatchObject({blocked: false, to: {version: '1.1.0'}});
+    const result = await applyProjectExtensionUpdate(archive, project, plan, options);
+    expect((await listProjectExtensions(result.archive, result.project))[0]).toMatchObject({
+      version: '1.1.0',
+      source: {kind: 'npm', package: packageName, version: '1.1.0'},
+    });
+  });
+
+  it('looks up only code whose version is not named, and treats a failed lookup as unknown', async () => {
+    const never = {
+      locatePublished: async (code: {id: string}) => {
+        if (code.id === id) throw new Error('looked up');
+        return undefined;
+      },
+    };
+    const stamped = stampedProject(stampedHeader);
+    expect(
+      (await listProjectExtensions(stamped.archive, stamped.project, never))[0]!.suggestedReference,
+    ).toMatchObject({basis: 'code-header'});
+    const asked: string[] = [];
+    const locked = lockedProject();
+    await listProjectExtensions(locked.archive, locked.project, {
+      locatePublished: async (code) => {
+        asked.push(code.id);
+        return undefined;
+      },
+    });
+    expect(asked).not.toContain(id);
+
+    const unnamed = stampedProject('// Description: names no version');
+    for (const locatePublished of [
+      never.locatePublished,
+      // An address that names no exact version does not say which release this is.
+      async () => `https://cdn.jsdelivr.net/npm/${packageName}@latest/dist/sample.js`,
+    ]) {
+      const [sample] = await listProjectExtensions(unnamed.archive, unnamed.project, {
+        locatePublished,
+      });
+      expect(sample!.suggestedReference).toBe(undefined);
+      expect(sample!.diagnostics.map((item) => item.code)).toContain('SOURCE_UNKNOWN');
+    }
+  });
+
+  it('keeps identified code that is another build of the extension', async () => {
+    const {archive, project} = stampedProject('// Description: names no version');
+    const {upgrades} = await planProjectExtensionUpgrades(archive, project, {
+      ...ports(),
+      locatePublished: async (code) =>
+        code.id === id
+          ? `https://cdn.jsdelivr.net/npm/${packageName}@1.0.0/dist/sample.startup-flags.js`
+          : undefined,
+      only: [id],
+    });
+    expect(upgrades[0]!.blockedBy).toEqual(['VARIANT_REPLACED']);
+  });
+
   it('plans every extension at once and reports what blocks each', async () => {
     const {archive, project} = stampedProject(stampedHeader);
     const first = await planProjectExtensionUpgrades(archive, project, ports());

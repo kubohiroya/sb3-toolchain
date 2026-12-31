@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.45.0 - 2026-12-31
+
+- `project-extensions`: 版も取得元も書かれていない埋め込みコードを更新できるようにする。ホストが `locatePublished` を渡すと、ID と SHA-256 で同じコードを公開した版を照会し、その版を現在の版として互換性のある版を選ぶ。これまでは `INSTALLED_VERSION_UNKNOWN` で止まっていた。
+- 照会で特定した版は `suggestedReference`（`basis: 'published-code'`）と `SOURCE_IDENTIFIED` で示す。バイト列が一致しているため確認は求めない。コードの冒頭やアドレスが名乗る版の扱いは変わらず、確認が要る。
+- `locatePublished` を渡さなければ、これまでと同じ動作になる。切り戻しは `@kubohiroya/sb3-toolchain@0.44.1` に固定する。
+
 ## 0.44.1 - 2026-12-31
 
 - 参照形式（`remote-cacheable`）に更新した作品を、作品フォルダへ展開できるようにする。`project-extensions` が残す取得元の記録に対応するコードが作品内にないため、`Extension lock has no embedded artifact` で止まっていた。記録は `embedded-extensions.json`（形式 2）の `referencedExtensions` に残し、`build` で SB3 へ戻す。記録と参照の SHA-256 が食い違うときは止める。

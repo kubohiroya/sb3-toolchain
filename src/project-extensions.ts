@@ -14,8 +14,9 @@
  * project. Neither changes its input, and a failure in any extension applies none.
  *
  * Nothing here is guessed. A source is known only from the project's own extension lock whose
- * digest matches the code it holds, or from a reference the caller names: an ID, a name or a URL
- * never identifies a package. For code of unknown source the leading comment header of the
+ * digest matches the code it holds, from the release `locatePublished` found to have published the
+ * same bytes, or from a reference the caller names: an ID, a name or a URL never identifies a
+ * package. For code of unknown source the leading comment header of the
  * embedded code may name where it says it comes from; that is offered as `suggestedReference`,
  * read as text and never trusted until the caller passes it back as its own reference. No extension JavaScript is evaluated, and no result grants
  * execution: a host asks its own trust provider about the code it is going to run.
@@ -77,6 +78,7 @@ export class ProjectExtensionError extends Error {
 export type ProjectExtensionDiagnosticCode =
   | 'SOURCE_UNKNOWN'
   | 'SOURCE_SUGGESTED'
+  | 'SOURCE_IDENTIFIED'
   | 'LEGACY_DATA_URL'
   | 'UNPINNED_URL'
   | 'CODE_UNAVAILABLE'
@@ -130,6 +132,9 @@ export type ProjectExtensionSource =
  * `extensionURLs`, from the package and version a jsDelivr address names. It is a claim, not a
  * verified source: only a caller that passes `reference` back in a request makes it one, and the
  * candidate it resolves is then verified like any named reference.
+ *
+ * With `basis: 'published-code'` it is no claim: `locatePublished` found the release that published
+ * exactly these bytes, so an upgrade uses it without asking.
  */
 export interface ProjectExtensionSuggestion {
   /** The npm package if one is named, otherwise the GitHub repository URL. */
@@ -138,8 +143,18 @@ export interface ProjectExtensionSuggestion {
   readonly version?: string;
   readonly package?: string;
   readonly repository?: string;
-  readonly basis: 'code-header' | 'address';
+  readonly basis: 'code-header' | 'address' | 'published-code';
 }
+
+/**
+ * Finds the address a package or repository published exactly this code at, or undefined when no
+ * release is known. The caller must have compared the published bytes with `sha256`; the answer is
+ * taken as the version the project holds.
+ */
+export type LocatePublishedCode = (code: {
+  readonly id: string;
+  readonly sha256: string;
+}) => Promise<string | undefined>;
 
 export interface ProjectExtension {
   readonly id: string;
@@ -168,6 +183,8 @@ type ProjectPayload = Sb3ExtensionPayload & {
 interface ReadState {
   readonly payloads: readonly ProjectPayload[];
   readonly locks: ReadonlyMap<string, ExtensionArtifactLock>;
+  /** The published release of code whose version nothing in the project names. */
+  readonly located: ReadonlyMap<string, LocatedCode>;
   readonly extensions: readonly ProjectExtension[];
 }
 
@@ -316,14 +333,15 @@ function headersIn(bytes: Uint8Array, id: string) {
 function replacedVariant(
   payload: ProjectPayload,
   {distribution, source, scripts, bytes}: PublishedExtension,
+  url: string | undefined = payload.url,
 ): {readonly used: string; readonly certain: boolean} | undefined {
   const main = distribution.bundle.file;
-  const address = payload.url ? suggestReferenceFromAddress(payload.url) : undefined;
+  const address = url ? suggestReferenceFromAddress(url) : undefined;
   const samePublisher =
     address?.package === distribution.package ||
     (source.provider === 'github' &&
       address?.repository === `https://github.com/${source.repository}`);
-  const used = address && samePublisher ? scriptInAddress(payload.url!) : undefined;
+  const used = address && samePublisher ? scriptInAddress(url!) : undefined;
   // A name the new version no longer ships may only have been renamed.
   if (used && used !== main) return {used, certain: !scripts || scripts.includes(used)};
   if (!payload.bytes) return undefined;
@@ -342,6 +360,7 @@ interface CodeAccess {
   readonly fetch?: typeof fetch | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly timeoutMs?: number | undefined;
+  readonly locatePublished?: LocatePublishedCode | undefined;
 }
 
 /** The code an ordinary address serves now, or undefined when it cannot be read. */
@@ -405,6 +424,43 @@ function suggestionFor(payload: ProjectPayload): ProjectExtensionSuggestion | un
   return header ?? address;
 }
 
+interface LocatedCode {
+  readonly url: string;
+  readonly suggestion: ProjectExtensionSuggestion;
+}
+
+/**
+ * The release of each extension whose records, address and header name no version. The others are
+ * not looked up: they keep the source they record, or the one the person is asked to confirm.
+ */
+async function locate(
+  payloads: readonly ProjectPayload[],
+  locks: ReadonlyMap<string, ExtensionArtifactLock>,
+  {locatePublished, signal}: CodeAccess,
+): Promise<ReadonlyMap<string, LocatedCode>> {
+  const found = new Map<string, LocatedCode>();
+  if (!locatePublished) return found;
+  await Promise.all(
+    payloads.map(async (payload) => {
+      const {id, sha256} = payload;
+      if (sha256 === undefined) return;
+      const lock = locks.get(id);
+      if (lock?.bundleSHA256 === sha256 && sourceOf(lock).kind !== 'unknown') return;
+      if (suggestionFor(payload)?.version) return;
+      // Not knowing the release only leaves the source unknown, as without this lookup.
+      const url = await locatePublished({id, sha256}).catch(() => undefined);
+      const named = url === undefined ? undefined : suggestReferenceFromAddress(url);
+      if (named?.version)
+        found.set(id, {
+          url: url!,
+          suggestion: Object.freeze({...named, basis: 'published-code' as const}),
+        });
+    }),
+  );
+  signal?.throwIfAborted();
+  return found;
+}
+
 async function read(
   archive: ProjectArchive,
   project: ProjectDocument,
@@ -417,6 +473,7 @@ async function read(
   ];
   const {locks: recorded, invalid} = readLocks(archive);
   const locks = new Map<string, ExtensionArtifactLock>();
+  const located = await locate(payloads, recorded, access);
   const extensions = payloads.map((payload): ProjectExtension => {
     const diagnostics: ProjectExtensionDiagnostic[] = [];
     if (invalid !== undefined)
@@ -460,8 +517,19 @@ async function read(
     if (payload.sha256 === undefined) lock = undefined;
     if (lock) locks.set(payload.id, lock);
     const source = sourceOf(lock);
-    const suggestion = source.kind === 'unknown' ? suggestionFor(payload) : undefined;
-    if (source.kind === 'unknown')
+    const suggestion =
+      source.kind === 'unknown'
+        ? (located.get(payload.id)?.suggestion ?? suggestionFor(payload))
+        : undefined;
+    if (suggestion?.basis === 'published-code')
+      diagnostics.push(
+        diagnostic(
+          'SOURCE_IDENTIFIED',
+          'info',
+          `This is exactly the code published as ${suggestion.reference} ${suggestion.version}.`,
+        ),
+      );
+    else if (source.kind === 'unknown')
       diagnostics.push(
         diagnostic(
           'SOURCE_UNKNOWN',
@@ -469,7 +537,7 @@ async function read(
           'The source and version of this code are unknown. Name a published reference to update it.',
         ),
       );
-    if (suggestion)
+    if (suggestion && suggestion.basis !== 'published-code')
       diagnostics.push(
         diagnostic(
           'SOURCE_SUGGESTED',
@@ -492,7 +560,7 @@ async function read(
       diagnostics: Object.freeze(diagnostics),
     });
   });
-  return {payloads, locks, extensions: Object.freeze(extensions)};
+  return {payloads, locks, located, extensions: Object.freeze(extensions)};
 }
 
 export interface ProjectExtensionListOptions {
@@ -503,6 +571,8 @@ export interface ProjectExtensionListOptions {
   readonly fetch?: typeof fetch | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly timeoutMs?: number | undefined;
+  /** Identifies code whose version nothing in the project names. Without it none is looked up. */
+  readonly locatePublished?: LocatePublishedCode | undefined;
 }
 
 /** Every extension the project uses, with what its own records say about it. */
@@ -573,6 +643,8 @@ export interface ProjectExtensionPlanOptions {
   readonly verifyRemote?: boolean | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly timeoutMs?: number | undefined;
+  /** Identifies code whose version nothing in the project names. Without it none is looked up. */
+  readonly locatePublished?: LocatePublishedCode | undefined;
 }
 
 /**
@@ -876,18 +948,26 @@ export async function planProjectExtensionUpdate(
     verifyRemote = true,
     signal,
     timeoutMs = 30_000,
+    locatePublished,
   }: ProjectExtensionPlanOptions = {},
 ): Promise<ProjectExtensionPlan> {
-  const access = {fetch: fetchBytes, signal, timeoutMs};
+  const access = {fetch: fetchBytes, signal, timeoutMs, locatePublished};
   const state = await read(archive, project, access);
   const payloadOf = new Map(state.payloads.map((payload) => [payload.id, payload]));
   const byId = new Map(state.extensions.map((extension) => [extension.id, extension]));
   const drafts: DraftStep[] = [];
   const candidates = new Map<string, PlannedPublication>();
-  for (const [id, request] of Object.entries(requests)) {
+  for (const [id, requested] of Object.entries(requests)) {
     const current = byId.get(id);
     if (!current)
       throw new ProjectExtensionError(`Extension ${id} is not used by this project.`, 'NOT_USED');
+    // The release that published these very bytes is their source; there is nothing to confirm.
+    const request =
+      requested.version !== undefined &&
+      requested.reference === undefined &&
+      current.suggestedReference?.basis === 'published-code'
+        ? {...requested, reference: current.suggestedReference.reference}
+        : requested;
     if (
       request.version !== undefined &&
       request.version !== 'latest' &&
@@ -1094,7 +1174,9 @@ export async function planProjectExtensionUpdate(
         );
       }
       if (toSha !== current.sha256) {
-        const variant = lock ? undefined : replacedVariant(payload, candidate);
+        const variant = lock
+          ? undefined
+          : replacedVariant(payload, candidate, state.located.get(id)?.url);
         if (variant)
           diagnostics.push(
             diagnostic(
@@ -1377,7 +1459,8 @@ export interface ProjectExtensionUpgradePlan {
 /**
  * Plan the newest compatible release (within `^installed`) of every extension the project uses,
  * for a one-click upgrade. Each extension is requested as `latest-compatible` in `format`; one whose source is
- * unknown names its header suggestion only if `confirmedSuggestions` lists it, and one that would
+ * unknown names its header suggestion only if `confirmedSuggestions` lists it (or without asking when
+ * `locatePublished` identified its code), and one that would
  * run unsandboxed or gain capabilities is requested so only if `allowExecutionChange` lists it.
  *
  * The result reports each extension's candidate or what blocks it. `applyProjectExtensionUpdate`
@@ -1396,11 +1479,12 @@ export async function planProjectExtensionUpgrades(
     ...options
   }: ProjectExtensionUpgradeOptions = {},
 ): Promise<ProjectExtensionUpgradePlan> {
-  const {fetch: fetchBytes = globalThis.fetch, signal, timeoutMs} = options;
+  const {fetch: fetchBytes = globalThis.fetch, signal, timeoutMs, locatePublished} = options;
   const extensions = await listProjectExtensions(archive, project, {
     fetch: fetchBytes,
     signal,
     timeoutMs,
+    locatePublished,
   });
   for (const id of only ?? [])
     if (!extensions.some((extension) => extension.id === id))
@@ -1412,7 +1496,8 @@ export async function planProjectExtensionUpgrades(
     requests[extension.id] = Object.freeze({
       version: 'latest-compatible',
       format,
-      ...(suggestion && confirmedSuggestions.includes(extension.id)
+      ...(suggestion &&
+      (suggestion.basis === 'published-code' || confirmedSuggestions.includes(extension.id))
         ? {reference: suggestion.reference}
         : {}),
       ...(allowExecutionChange.includes(extension.id) ? {allowExecutionChange: true} : {}),
