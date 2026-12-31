@@ -14,8 +14,9 @@ import {
   screenStateEntry,
   screenStateFile,
   sourceFormatVersion,
+  validateReferencedExtensionLock,
 } from './source-format';
-import type {EmbeddedExtension, ExtensionEncoding, ProjectJson} from './types';
+import type {EmbeddedExtension, ExtensionEncoding, ProjectJson, ReferencedExtension} from './types';
 
 export type Sb3SourceErrorCode =
   | 'invalid-archive'
@@ -54,6 +55,8 @@ interface ExpandedArchive {
   embeddedExtensions: EmbeddedExtension[];
   extensionFiles: Map<string, Uint8Array>;
   project: ProjectJson;
+  /** Recorded origins of extensions the project loads from an address. */
+  referencedExtensions: ReferencedExtension[];
   /** The Editor's screen state, or null for an SB3 without one. */
   screenState: Uint8Array | null;
 }
@@ -100,6 +103,16 @@ export function decodeExtensionBytes(dataUrl: unknown): {
   }
 
   return {encoding, mediaType, parameters: metadata, source};
+}
+
+function usesExtension(project: ProjectJson, id: string) {
+  const manifest = project.turboWarpPlus;
+  return (
+    (Array.isArray(project.extensions) && project.extensions.includes(id)) ||
+    (isObject(manifest) &&
+      Array.isArray(manifest.extensions) &&
+      manifest.extensions.some((spec) => isObject(spec) && spec.id === id))
+  );
 }
 
 /** Parse and extract the archive once. Callers choose the rules for extra ZIP entries. */
@@ -203,6 +216,7 @@ export function expandArchive(bytes: Uint8Array, limits?: ArchiveLimits): Expand
     }
   }
 
+  const referencedExtensions: ReferencedExtension[] = [];
   if (archive[extensionLocksEntry]) {
     try {
       assert(
@@ -232,7 +246,14 @@ export function expandArchive(bytes: Uint8Array, limits?: ArchiveLimits): Expand
         );
         locked.add(record.id);
         const extension = embeddedExtensions.find((extension) => extension.id === record.id);
-        assert(extension, 'Extension lock has no embedded artifact');
+        if (!extension) {
+          validateExtensionArtifactLock(record.artifactLock, record.id);
+          // The Editor can save a project without an extension it no longer uses and leave the record behind.
+          if (!usesExtension(project, record.id)) continue;
+          validateReferencedExtensionLock(record, project);
+          referencedExtensions.push(record);
+          continue;
+        }
         validateExtensionArtifactLock(
           record.artifactLock,
           extension.id,
@@ -240,6 +261,11 @@ export function expandArchive(bytes: Uint8Array, limits?: ArchiveLimits): Expand
         );
         extension.artifactLock = record.artifactLock;
       }
+      if (
+        !referencedExtensions.length &&
+        !embeddedExtensions.some(({artifactLock}) => artifactLock !== undefined)
+      )
+        archiveEntries.splice(archiveEntries.indexOf(extensionLocksEntry), 1);
     } catch (cause) {
       throw new Sb3SourceError('invalid-extension', errorMessage(cause), {cause});
     }
@@ -282,6 +308,7 @@ export function expandArchive(bytes: Uint8Array, limits?: ArchiveLimits): Expand
     embeddedExtensions,
     extensionFiles,
     project,
+    referencedExtensions,
     screenState,
   };
 }
@@ -292,6 +319,7 @@ export function formatSourceFiles({
   embeddedExtensions,
   extensionFiles,
   project,
+  referencedExtensions,
   screenState,
 }: ExpandedArchive): Map<string, Uint8Array> {
   const files = new Map<string, Uint8Array>();
@@ -303,10 +331,13 @@ export function formatSourceFiles({
   const documents = {
     'project.source.json': project,
     'embedded-extensions.json': {
-      formatVersion: embeddedExtensions.some((extension) => extension.artifactLock !== undefined)
-        ? lockedExtensionManifestFormatVersion
-        : embeddedExtensionManifestFormatVersion,
+      formatVersion:
+        referencedExtensions.length ||
+        embeddedExtensions.some((extension) => extension.artifactLock !== undefined)
+          ? lockedExtensionManifestFormatVersion
+          : embeddedExtensionManifestFormatVersion,
       extensions: embeddedExtensions,
+      ...(referencedExtensions.length ? {referencedExtensions} : {}),
     },
     'sb3-source.json': {
       formatVersion: sourceFormatVersion,

@@ -8,6 +8,7 @@ import type {
   EmbeddedExtension,
   ProjectAssetReference,
   ProjectJson,
+  ReferencedExtension,
   Sb3SourceManifest,
   UnknownRecord,
 } from './types';
@@ -105,12 +106,42 @@ export function validateSourceManifest(manifest: unknown): asserts manifest is S
   assert(projectEntryCount === 1, 'archiveEntries must contain project.json exactly once.');
 }
 
+/** Check a lock of an extension the project loads from an address against the bytes the project pins. */
+export function validateReferencedExtensionLock(
+  record: unknown,
+  project: ProjectJson,
+): asserts record is ReferencedExtension {
+  assert(
+    isObject(record) && Object.keys(record).length === 2 && typeof record.id === 'string',
+    'Invalid referenced extension lock',
+  );
+  validateExtensionArtifactLock(record.artifactLock, record.id);
+  const manifest = project.turboWarpPlus;
+  const specs: unknown[] =
+    isObject(manifest) && Array.isArray(manifest.extensions) ? manifest.extensions : [];
+  const spec = specs.find((item) => isObject(item) && item.id === record.id);
+  assert(
+    isObject(spec) &&
+      isObject(spec.source) &&
+      (spec.source.type === 'remote-cacheable' || spec.source.type === 'remote-non-cacheable'),
+    `Extension lock has no embedded artifact or pinned reference: ${record.id}`,
+  );
+  assert(
+    spec.sha256 === record.artifactLock.bundleSHA256,
+    `Extension lock does not match the pinned reference: ${record.id}`,
+  );
+}
+
 export function validateExtensionLayout(
   extensionManifest: unknown,
   project: ProjectJson,
   extensionFiles: string[],
   validateManagedSource?: (extension: EmbeddedExtension) => unknown,
-): {extensionBundles: unknown; extensions: EmbeddedExtension[]} {
+): {
+  extensionBundles: unknown;
+  extensions: EmbeddedExtension[];
+  referencedExtensions: ReferencedExtension[];
+} {
   assert(isObject(extensionManifest), 'embedded-extensions.json must contain an object.');
   assert(
     [embeddedExtensionManifestFormatVersion, lockedExtensionManifestFormatVersion].includes(
@@ -206,9 +237,25 @@ export function validateExtensionLayout(
   }
 
   assertSameFileSet(extensionFiles, expectedFiles, 'Embedded extension files');
+  const referencedExtensions: ReferencedExtension[] = [];
+  if (extensionManifest.referencedExtensions !== undefined) {
+    assert(
+      extensionManifest.formatVersion === lockedExtensionManifestFormatVersion &&
+        Array.isArray(extensionManifest.referencedExtensions),
+      'Referenced extension locks require embedded manifest format 2',
+    );
+    const seen = new Set(extensionsById.keys());
+    for (const record of extensionManifest.referencedExtensions as unknown[]) {
+      validateReferencedExtensionLock(record, project);
+      assert(!seen.has(record.id), `Duplicate extension lock: ${record.id}`);
+      seen.add(record.id);
+      referencedExtensions.push(record);
+    }
+  }
   return {
     extensionBundles: extensionManifest.extensionBundles,
     extensions,
+    referencedExtensions,
   };
 }
 

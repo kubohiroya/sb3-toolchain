@@ -43,6 +43,7 @@ import type {
   ExtensionBundleConfiguration,
   ProjectJson,
   Sb3SourceManifest,
+  ReferencedExtension,
 } from './types';
 
 export {
@@ -64,6 +65,8 @@ export interface InspectedSb3Source {
   extensionBundles: ExtensionBundleConfiguration[];
   extensionContents: Map<string, Uint8Array>;
   project: ProjectJson;
+  /** Recorded origins of extensions the project loads from an address. */
+  referencedExtensions: ReferencedExtension[];
   resolvedSourceDirectory: string;
   /** The Editor's screen state (`.tw-plus/workspace.json`), or null when the folder has none. */
   screenState: Uint8Array | null;
@@ -235,7 +238,11 @@ async function inspectSb3Source(
     listRegularFiles(extensionsDirectory, 'Extensions directory'),
   ]);
   assertSameFileSet(assetFiles, assetEntries, 'Asset files');
-  const {extensionBundles: bundleConfiguration, extensions} = validateExtensionLayout(
+  const {
+    extensionBundles: bundleConfiguration,
+    extensions,
+    referencedExtensions,
+  } = validateExtensionLayout(
     extensionManifest,
     project,
     extensionFiles,
@@ -303,6 +310,7 @@ async function inspectSb3Source(
     extensionBundles,
     extensionContents,
     project,
+    referencedExtensions,
     resolvedSourceDirectory,
     screenState,
     sourceManifest,
@@ -436,13 +444,15 @@ export async function createDeterministicSb3(
   const entryNames = [...projectAssets.archiveEntries];
   if (source.screenState && !entryNames.includes(screenStateEntry))
     entryNames.push(screenStateEntry);
-  const lockBytes = lockedExtensions.length
-    ? strToU8(
-        `${JSON.stringify({formatVersion: 1, extensions: lockedExtensions.map(({id, artifactLock}) => ({id, artifactLock}))})}\n`,
-      )
+  const locks = [...lockedExtensions, ...source.referencedExtensions].map(({id, artifactLock}) => ({
+    id,
+    artifactLock,
+  }));
+  const lockBytes = locks.length
+    ? strToU8(`${JSON.stringify({formatVersion: 1, extensions: locks})}\n`)
     : null;
   assert(
-    lockedExtensions.length <= 256 && (!lockBytes || lockBytes.byteLength <= 8 * 1024 * 1024),
+    locks.length <= 256 && (!lockBytes || lockBytes.byteLength <= 8 * 1024 * 1024),
     'Extension locks attachment exceeds its size limit',
   );
   if (lockBytes && !entryNames.includes(extensionLocksEntry)) entryNames.push(extensionLocksEntry);
