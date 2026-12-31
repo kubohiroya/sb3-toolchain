@@ -9,8 +9,10 @@ import {strFromU8, strToU8, unzipSync, zipSync} from 'fflate';
 import {expect, test} from 'vitest';
 
 import {Sb3SourceError, unpackSb3, validateSourceFiles} from '../src/browser';
+import {extensionLocksEntry, lockPublishedExtension} from '../src/extension-artifact-lock';
 import {importSb3} from '../src/import';
 import {createDeterministicSb3} from '../src/source';
+import type {PublishedExtension} from '../src/web-distribution';
 
 function asset(name: string, dataFormat: string, bytes: Uint8Array) {
   const assetId = createHash('md5').update(bytes).digest('hex');
@@ -127,7 +129,7 @@ test('opens a Git checkout with no asset or extension directories', async () => 
 });
 
 const pinned = {
-  id: 'exampleExtension',
+  id: 'exampleextension',
   execution: 'unsandboxed',
   source: {
     type: 'remote-cacheable',
@@ -177,7 +179,8 @@ test('rejects unsupported Plus carriers, inconsistent pins and alternate script 
     manifest([{...pinned, dependencies: ['missing']}]),
     {...remoteProject, extensionURLs: {[pinned.id]: pinned.source.url}},
     {...remoteProject, turboWarpPlus: {...remoteProject.turboWarpPlus, schemaVersion: 2}},
-    {...remoteProject, extensions: [pinned.id, 'other']},
+    {...remoteProject, extensions: []},
+    {...remoteProject, extensions: [pinned.id, pinned.id]},
     ...['latest', '^1.2.3', '1.2', 'v1.2.3'].map((v) =>
       withUrl(pinned.source.url.replace('1.2.3', v)),
     ),
@@ -190,5 +193,139 @@ test('rejects unsupported Plus carriers, inconsistent pins and alternate script 
     expect(() => unpackSb3(remoteArchive(bad))).toThrow(
       expect.objectContaining({code: 'unsupported-project'}),
     );
+  }
+});
+
+// What `project-extensions` leaves in a project upgraded to a pinned address.
+function publishedLock() {
+  const bytes = strToU8('/* referenced */\n');
+  const apiBytes = strToU8(
+    JSON.stringify({formatVersion: 1, id: pinned.id, blocks: [], menus: []}),
+  );
+  const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+  return lockPublishedExtension({
+    distribution: {
+      formatVersion: 3,
+      id: pinned.id,
+      package: '@example/tool',
+      version: '1.2.3',
+      name: 'Example',
+      description: 'Example extension',
+      license: 'MIT',
+      execution: 'optional',
+      resources: {schemaVersion: 1, resources: []},
+      bundle: {file: 'runtime.js', size: bytes.length, sha256: hash(bytes)},
+      api: {file: 'extension-manifest.json', size: apiBytes.length, sha256: hash(apiBytes)},
+    },
+    source: {
+      provider: 'npm',
+      package: '@example/tool',
+      version: '1.2.3',
+      integrity: `sha512-${'A'.repeat(86)}==`,
+    },
+    bytes,
+    apiBytes,
+    measurements: {downloadBytes: 0, expandedBytes: 0, cacheBytes: 0, temporaryDiskBytes: 0},
+  } as unknown as PublishedExtension);
+}
+const artifactLock = publishedLock();
+const upgradedProject = {
+  ...remoteProject,
+  turboWarpPlus: {
+    schemaVersion: 1,
+    extensions: [{...pinned, sha256: artifactLock.bundleSHA256}],
+  },
+};
+const upgradedArchive = (data: unknown, extensions: unknown[] = [{id: pinned.id, artifactLock}]) =>
+  zipSync({
+    ...entries,
+    'project.json': strToU8(JSON.stringify(data)),
+    [extensionLocksEntry]: strToU8(JSON.stringify({formatVersion: 1, extensions})),
+  });
+const embeddedManifest = (files: ReadonlyMap<string, Uint8Array>) =>
+  JSON.parse(strFromU8(files.get('embedded-extensions.json')!)) as Record<string, unknown>;
+
+test('keeps the recorded origin of a referenced extension through a folder and back', async () => {
+  const input = upgradedArchive(upgradedProject);
+  const {files, warnings} = unpackSb3(input);
+  expect(warnings).toEqual([]);
+  expect(embeddedManifest(files)).toEqual({
+    formatVersion: 2,
+    extensions: [],
+    referencedExtensions: [{id: pinned.id, artifactLock}],
+  });
+  validateSourceFiles(files);
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sb3-browser-referenced-test-'));
+  try {
+    const inputPath = path.join(root, 'input.sb3');
+    const outputDirectory = path.join(root, 'project');
+    await writeFile(inputPath, input);
+    await importSb3({inputPath, outputDirectory});
+    expect(await readFile(path.join(outputDirectory, 'embedded-extensions.json'))).toEqual(
+      Buffer.from(files.get('embedded-extensions.json')!),
+    );
+    const {archive} = await createDeterministicSb3(outputDirectory);
+    const rebuilt = unzipSync(archive);
+    expect(JSON.parse(strFromU8(rebuilt['project.json']))).toEqual(upgradedProject);
+    expect(JSON.parse(strFromU8(rebuilt[extensionLocksEntry]))).toEqual({
+      formatVersion: 1,
+      extensions: [{id: pinned.id, artifactLock}],
+    });
+    expect(unpackSb3(archive).files.get('embedded-extensions.json')).toEqual(
+      files.get('embedded-extensions.json'),
+    );
+  } finally {
+    await rm(root, {force: true, recursive: true});
+  }
+});
+
+test('unpacks a project where only some of the extensions were upgraded to a reference', () => {
+  const mixed = {
+    ...upgradedProject,
+    extensions: ['pen', pinned.id, 'embedded', 'remote'],
+    extensionURLs: project.extensionURLs,
+  };
+  const {files} = unpackSb3(upgradedArchive(mixed));
+  expect(embeddedManifest(files)).toMatchObject({
+    extensions: [{id: 'embedded'}],
+    referencedExtensions: [{id: pinned.id}],
+  });
+  validateSourceFiles(files);
+});
+
+test('refuses a record that does not match the reference and drops one the project no longer uses', () => {
+  const mismatch = expect.objectContaining({code: 'invalid-extension'}) as unknown;
+  // The pin differs from the recorded bundle.
+  expect(() => unpackSb3(upgradedArchive(remoteProject))).toThrow(mismatch);
+  // The project uses the extension, but neither embeds nor pins it.
+  expect(() =>
+    unpackSb3(upgradedArchive({...project, extensions: [pinned.id], extensionURLs: {}})),
+  ).toThrow(mismatch);
+  expect(() =>
+    unpackSb3(
+      upgradedArchive(upgradedProject, [
+        {id: pinned.id, artifactLock},
+        {id: pinned.id, artifactLock},
+      ]),
+    ),
+  ).toThrow(mismatch);
+
+  const unused = unpackSb3(upgradedArchive({...project, extensions: ['embedded', 'remote']}));
+  expect(embeddedManifest(unused.files)).toMatchObject({formatVersion: 1});
+  expect(embeddedManifest(unused.files)).not.toHaveProperty('referencedExtensions');
+  expect(strFromU8(unused.files.get('sb3-source.json')!)).not.toContain(extensionLocksEntry);
+  validateSourceFiles(unused.files);
+
+  const {files} = unpackSb3(upgradedArchive(upgradedProject));
+  const manifest = embeddedManifest(files);
+  for (const bad of [
+    {...manifest, formatVersion: 1},
+    {...manifest, referencedExtensions: {}},
+    {...manifest, referencedExtensions: [{id: 'other', artifactLock}]},
+    {...manifest, referencedExtensions: [{id: pinned.id, artifactLock, extra: true}]},
+  ]) {
+    files.set('embedded-extensions.json', strToU8(JSON.stringify(bad)));
+    expect(() => validateSourceFiles(files)).toThrow(mismatch);
   }
 });

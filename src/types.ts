@@ -51,6 +51,12 @@ export interface EmbeddedExtension {
   artifactLock?: ExtensionArtifactLock;
 }
 
+/** The recorded origin of an extension the project only refers to, so the folder has no code for it. */
+export interface ReferencedExtension {
+  id: string;
+  artifactLock: ExtensionArtifactLock;
+}
+
 /** Explicit presentation of the bundle itself, independent of its member packages. */
 export interface ExtensionBundleMetadata {
   description?: string;

@@ -101,17 +101,22 @@ function validateRemoteReferences(project: ProjectJson) {
       manifest.extensions.length > 0,
     'Expected a nonempty schema v1 manifest.',
   );
-  assert(
-    project.extensionURLs === undefined ||
-      (isObject(project.extensionURLs) && Object.keys(project.extensionURLs).length === 0),
-    'Cannot mix Plus references and extensionURLs.',
-  );
-  const ids = new Set(manifest.extensions.map(({id}) => id));
+  // The project may also use built-in extensions, which have no address, and extensions the manifest
+  // does not list, which keep their ordinary address or embedded code.
   assert(
     Array.isArray(project.extensions) &&
-      project.extensions.length === ids.size &&
-      project.extensions.every((id) => typeof id === 'string' && ids.delete(id)),
-    'Project and manifest extension IDs must match.',
+      new Set(project.extensions).size === project.extensions.length &&
+      manifest.extensions.every(({id}) => (project.extensions as unknown[]).includes(id)),
+    'The project must use every extension of its manifest exactly once.',
+  );
+  assert(
+    project.extensionURLs === undefined || isObject(project.extensionURLs),
+    'Invalid project extensionURLs.',
+  );
+  const urls = project.extensionURLs ?? {};
+  assert(
+    manifest.extensions.every(({id}) => !Object.hasOwn(urls, id)),
+    'An extension cannot have both a Plus reference and an extensionURLs address.',
   );
 
   // The loader normalizes URLs and orders dependencies. Check the original spelling,

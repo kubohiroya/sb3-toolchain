@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.44.1 - 2026-12-31
+
+- 参照形式（`remote-cacheable`）に更新した作品を、作品フォルダへ展開できるようにする。`project-extensions` が残す取得元の記録に対応するコードが作品内にないため、`Extension lock has no embedded artifact` で止まっていた。記録は `embedded-extensions.json`（形式 2）の `referencedExtensions` に残し、`build` で SB3 へ戻す。記録と参照の SHA-256 が食い違うときは止める。
+- Plus の参照を持つ作品が、標準拡張（ペンなど）や、宣言にないほかの拡張（普通のアドレス・埋め込み）も使っていてよい。一部だけ更新した作品を展開できなかった。同じ拡張に参照と `extensionURLs` の両方がある作品は、これまでどおり拒否する。
+- 作品が使わなくなった拡張の記録は、展開時に除く。
+- 切り戻しは `@kubohiroya/sb3-toolchain@0.44.0` に固定する。`referencedExtensions` を持つフォルダは 0.44.0 では組み立てられない（記録を捨てずに止まる）。
+
 ## 0.44.0 - 2026-12-30
 
 - 配布記述子 v3（`execution: "optional"`、サンドボックスの内外どちらでも動く拡張）を読めるようにする。`project-extensions` は、作品に記録された実行方式を保って更新する。
