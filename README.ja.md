@@ -38,7 +38,7 @@ Scratch 3およびTurboWarpの`.sb3`プロジェクトを、Gitで差分を確�
 再現可能なインストールのため、検証済みのnpmバージョンを固定します。
 
 ```bash
-pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.44.1
+pnpm add --save-dev --save-exact @kubohiroya/sb3-toolchain@0.45.0
 ```
 
 ## クイックスタート
@@ -247,6 +247,7 @@ const selected = await planProjectExtensionUpgrades(archive, project, {
 - 取得元が分かるのは、同じバイト列に対する SB3 自身の拡張 lock（`tw-plus/extension-locks.json`）か、呼び出し側が渡す `reference` があるときだけです。それ以外は `unknown` で、ID・名前・URL からパッケージを断定せず、拡張の JavaScript も評価しません。
 - `latest` は現在の安定版です。`latest` やタグがプレリリースを指したときは、`allowPrerelease` が無ければその変更を止めます。版を明示したプレリリースは明示の指定として扱います。
 - 取得元が分からないコードについて、`suggestedReference` は埋め込まれたコード冒頭のコメント（`// ID:`、`// Version:`、`// Repository: https://github.com/OWNER/REPO`、`// Package: NPM名`）をテキストとして読み、そのコードが名乗るパッケージまたはリポジトリを示します。コメントの ID が作品の拡張 ID と一致するときだけです。これは候補にすぎず、呼び出し側が `reference` として渡し返したときだけ参照として扱い、得られた候補は他の参照と同じく検証します。
+- `locatePublished` を渡すと、作品の記録・アドレス・コード冒頭のどれにも版がないコードを、ID と SHA-256 で照会します。ホストは、同じバイト列を公開した jsDelivr の正確なアドレスを、自分で内容を照合したうえで返します。その版は `suggestedReference`（`basis: 'published-code'`、`SOURCE_IDENTIFIED`）に示し、確認なしで参照として使います。
 - `extensionURLs` の普通のアドレスから読み込む拡張は `UNPINNED_URL` の注記つきで返します。jsDelivr のアドレスなら、そのパッケージまたはリポジトリと版を `suggestedReference`（`basis: 'address'`）に示します。`listProjectExtensions` は `fetch` を渡したときだけコードを読み、読めない場合は `sha256` を省きます。
 - 検証して記録できるのは、配布記述子が指す本体だけです。同じパッケージの別のビルド（`x.startup-flags.js` など）を使う作品の更新は `VARIANT_REPLACED` で止め、本体へ黙って置き換えません。本体へ移すときは、その `url` を指定します。
 - `latest-compatible` は、同じ npm パッケージまたは GitHub リポジトリが公開している安定版の一覧（`listPublishedExtensionVersions`、または `listVersions` ポート）から、`^インストール済みの版` に入る最新の版を選びます。インストール済みの版は Plus Manifest か lock、または確認済みの候補のコメントの版から得ます。分からなければ `INSTALLED_VERSION_UNKNOWN` で止めます。互換な版が無ければコードはそのまま残し（`NO_COMPATIBLE_RELEASE`）、より新しいメジャー版は知らせるだけです（`NEWER_MAJOR_AVAILABLE`）。移るには正確な版を指定します。他の検査はすべて従来どおり行います。
