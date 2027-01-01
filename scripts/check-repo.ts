@@ -72,7 +72,7 @@ assert(
 );
 assert(packageJson.author.url === policy.authorPolicy.url, 'package author URL must match policy.');
 assert(packageJson.homepage === policy.homepage, 'package homepage must use GitHub Pages.');
-assert(packageJson.packageManager === 'pnpm@11.28.8', 'package manager must stay pinned.');
+assert(packageJson.packageManager === 'pnpm@12.31.0', 'package manager must stay pinned.');
 assert(
   packageJson.scripts['repo:check'] === 'node --experimental-strip-types scripts/check-repo.ts',
   'repo:check script missing.',
